@@ -26,6 +26,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +48,11 @@ import com.example.condsuites.service.NotificationUtils.cancelAppNotification
 import com.example.condsuites.service.NotificationUtils.sendFcmPushNotification
 import com.example.condsuites.ui.components.BudgetOptionChoiceDialog
 import com.example.condsuites.ui.components.BudgetReplyDialog
+import com.example.condsuites.ui.components.AddLinkAttachmentDialog
+import com.example.condsuites.ui.components.CameraPreviewCaptionDialog
+import com.example.condsuites.utils.fileUriToBase64
+import androidx.core.content.FileProvider
+import java.io.File
 import com.example.condsuites.ui.components.ChatBubble
 import com.example.condsuites.ui.components.CloseVotingDialog
 import com.example.condsuites.ui.components.ConfirmDeleteOccurrenceDialog
@@ -479,7 +488,7 @@ fun OccurrencesScreen(
                                         dao.insertOccurrenceLog(OccurrenceLogEntity(occurrenceId = occWithMsgs.occurrence.id, username = currentUser.username, action = logAction))
                                     }
                                 },
-                                onReply = { text, isCouncilOnly, isSindicoOnly, uris, isBudget ->
+                                onReply = { text, isCouncilOnly, isSindicoOnly, uris, isBudget, expandCard ->
                                     scope.launch(Dispatchers.IO) {
                                         val msgId = System.currentTimeMillis()
                                         val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
@@ -497,9 +506,11 @@ fun OccurrencesScreen(
                                         dao.insertOccurrenceMessageReplace(msg)
                                         FirestoreSyncManager.syncOccurrenceMessage(msg)
                                         
-                                        withContext(Dispatchers.Main) {
-                                            currentSessionExpandedOccurrenceId = occWithMsgs.occurrence.id
-                                            expandedOccurrenceId = occWithMsgs.occurrence.id
+                                        if (expandCard) {
+                                            withContext(Dispatchers.Main) {
+                                                currentSessionExpandedOccurrenceId = occWithMsgs.occurrence.id
+                                                expandedOccurrenceId = occWithMsgs.occurrence.id
+                                            }
                                         }
 
                                         OccurrenceSyncScheduler.scheduleSync(context)
@@ -1460,7 +1471,7 @@ fun OccurrenceCard(
     onLongClickCard: () -> Unit = {},
     selectedMessage: OccurrenceMessageEntity? = null,
     onMessageSelected: (OccurrenceMessageEntity?) -> Unit = {},
-    onReply: (String, Boolean, Boolean, List<Uri>, Boolean) -> Unit,
+    onReply: (String, Boolean, Boolean, List<Uri>, Boolean, Boolean) -> Unit,
     onUpdateStatus: (String) -> Unit,
     onMarkAsRead: () -> Unit,
     onDeleteMessage: (Long) -> Unit,
@@ -1489,15 +1500,51 @@ fun OccurrenceCard(
     }
 
     var replyText by remember { mutableStateOf("") }
+    var showQuickReply by remember { mutableStateOf(false) }
     var isUploading by remember { mutableStateOf(false) }
     var isCouncilOnly by remember { mutableStateOf(false) }
     var isSindicoOnly by remember { mutableStateOf(false) }
     val selectedUris = remember { mutableStateListOf<Uri>() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+
+    var capturedPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    val photoFile = remember { File(context.cacheDir, "camera_photo_${System.currentTimeMillis()}.jpg") }
+    val photoUri = remember {
+        try {
+            FileProvider.getUriForFile(context, "${context.packageName}.provider", photoFile)
+        } catch (_: Exception) {
+            Uri.fromFile(photoFile)
+        }
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        if (success) {
+            capturedPhotoUri = photoUri
+        }
+    }
+
+    if (capturedPhotoUri != null) {
+        CameraPreviewCaptionDialog(
+            photoUri = capturedPhotoUri!!,
+            onDismiss = { capturedPhotoUri = null },
+            onSend = { caption, base64 ->
+                capturedPhotoUri = null
+                onReply(caption, isCouncilOnly, isSindicoOnly, listOf(Uri.parse(base64)), false, true)
+            }
+        )
+    }
 
     val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        selectedUris.addAll(uris)
+        uris.forEach { uri ->
+            val base64 = fileUriToBase64(context, uri)
+            if (base64 != null) {
+                selectedUris.add(Uri.parse(base64))
+            } else {
+                selectedUris.add(uri)
+            }
+        }
     }
     var showBudgetOptionChoiceDialog by remember { mutableStateOf(false) }
     var showBudgetDialog by remember { mutableStateOf(false) }
@@ -1613,7 +1660,21 @@ fun OccurrenceCard(
                 .fillMaxWidth()
                 .padding(top = if (occ.isUrgent) 12.dp else 0.dp)
                 .combinedClickable(
-                    onClick = { expanded = !expanded },
+                    onClick = { 
+                        expanded = !expanded 
+                        if (expanded) {
+                            scope.launch {
+                                kotlinx.coroutines.delay(100) // Aguarda a expansão
+                                try {
+                                    focusRequester.requestFocus()
+                                    kotlinx.coroutines.delay(200) // Aguarda teclado aparecer
+                                    bringIntoViewRequester.bringIntoView()
+                                } catch (e: Exception) {
+                                    e.printStackTrace()
+                                }
+                            }
+                        }
+                    },
                     onLongClick = { onLongClickCard() }
                 ),
             border = if (occ.isUrgent) BorderStroke(1.5.dp, Color.Red) else BorderStroke(1.5.dp, Color(0xFF2196F3)),
@@ -1745,19 +1806,17 @@ fun OccurrenceCard(
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .padding(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (displayLastMsg.isNotBlank()) {
+                            if (displayLastMsg.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Icon(
                                         Icons.Default.Chat,
                                         contentDescription = null,
@@ -1778,10 +1837,65 @@ fun OccurrenceCard(
                                 }
                             }
 
+                            val canReply = occ.status != "FINALIZADA" && occ.status != "ARQUIVADA" && currentUser.role != "Porteiro" && currentUser.role != "Zelador"
+                            val canZeladorReply = occ.status != "FINALIZADA" && occ.status != "ARQUIVADA" && currentUser.role == "Zelador" && occ.type == "GERAL"
+                            
+                            if ((canReply || canZeladorReply) && showQuickReply) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = replyText,
+                                        onValueChange = { replyText = it },
+                                        placeholder = { Text("Resposta rápida...") },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .focusRequester(focusRequester),
+                                        maxLines = 2,
+                                        shape = RoundedCornerShape(24.dp)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            if (replyText.isNotBlank()) {
+                                                onReply(replyText, false, false, emptyList(), false, false)
+                                                replyText = ""
+                                                showQuickReply = false
+                                            }
+                                        },
+                                        modifier = Modifier.size(40.dp),
+                                        enabled = replyText.isNotBlank()
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Send,
+                                            contentDescription = "Enviar",
+                                            tint = if (replyText.isNotBlank()) MaterialTheme.colorScheme.primary else Color.Gray
+                                        )
+                                    }
+                                }
+                            }
+
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.End
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                if (canReply || canZeladorReply) {
+                                    IconButton(
+                                        onClick = { showQuickReply = !showQuickReply },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Reply,
+                                            contentDescription = "Responder",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
                                 if (isCouncilMember) {
                                     IconButton(
                                         onClick = { showWhatsappDialog = true },
@@ -1970,6 +2084,7 @@ fun OccurrenceCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 4.dp)
+                            .bringIntoViewRequester(bringIntoViewRequester)
                             .imePadding()
                     ) {
                         Row(
@@ -1983,20 +2098,45 @@ fun OccurrenceCard(
                                 placeholder = { Text("Digite sua mensagem...") },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(vertical = 4.dp),
+                                    .focusRequester(focusRequester),
                                 minLines = 1,
                                 maxLines = 4,
                                 shape = RoundedCornerShape(24.dp),
                                 trailingIcon = {
-                                    IconButton(
-                                        onClick = { fileLauncher.launch("*/*") },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.AttachFile,
-                                            contentDescription = "Anexar arquivos",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
+                                    if (replyText.isBlank()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                                            modifier = Modifier.padding(end = 4.dp)
+                                        ) {
+                                            IconButton(
+                                                onClick = {
+                                                    try {
+                                                        cameraLauncher.launch(photoUri)
+                                                    } catch (e: Exception) {
+                                                        e.printStackTrace()
+                                                    }
+                                                },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.CameraAlt,
+                                                    contentDescription = "Tirar Foto",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+
+                                            IconButton(
+                                                onClick = { fileLauncher.launch("*/*") },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.AttachFile,
+                                                    contentDescription = "Anexar arquivos",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             )
@@ -2012,7 +2152,7 @@ fun OccurrenceCard(
                                             isUploading = true
                                         }
                                         val urisToSend = selectedUris.toList()
-                                        onReply(replyText, isCouncilOnly, isSindicoOnly, urisToSend, false)
+                                        onReply(replyText, isCouncilOnly, isSindicoOnly, urisToSend, false, true)
                                         replyText = ""
                                         selectedUris.clear()
                                         if (hasMedia) {
@@ -2099,8 +2239,6 @@ fun OccurrenceCard(
                         }
                     }
                 }
-
-                Spacer(Modifier.height(8.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2258,7 +2396,7 @@ fun OccurrenceCard(
         BudgetReplyDialog(
             onDismiss = { showBudgetDialog = false },
             onConfirm = { text, uris ->
-                onReply(text, true, false, uris, true)
+                onReply(text, true, false, uris, true, true)
                 showBudgetDialog = false
             }
         )
@@ -2323,7 +2461,7 @@ fun OccurrenceCard(
             },
             title = { Text("Opções da Mensagem") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         text = msg.text,
                         style = MaterialTheme.typography.bodyMedium,
@@ -2364,63 +2502,48 @@ fun OccurrenceCard(
                             }
                         }
                     }
+
+                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (canEdit) {
+                            Button(
+                                onClick = {
+                                    messageToEdit = msg
+                                    messageWithOptions = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Editar Mensagem")
+                            }
+                        }
+                        if (canDelete) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDeleteMessage(msg.id)
+                                    messageWithOptions = null
+                                    onMessageSelected(null)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.Red)
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Excluir Mensagem")
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (canEdit) {
-                        Button(
-                            onClick = {
-                                messageToEdit = msg
-                                messageWithOptions = null
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Editar Mensagem")
-                        }
-                    }
-                    if (canDelete) {
-                        OutlinedButton(
-                            onClick = {
-                                onDeleteMessage(msg.id)
-                                messageWithOptions = null
-                                onMessageSelected(null)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.Red)
-                        ) {
-                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Excluir Mensagem")
-                        }
-                    }
-                    if (isCouncilMember) {
-                        Button(
-                            onClick = {
-                                showWhatsappDialog = true
-                                messageWithOptions = null
-                                onMessageSelected(null)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366), contentColor = Color.White)
-                        ) {
-                            Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Enviar ao Síndico (WhatsApp)", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            },
-            dismissButton = {
                 TextButton(
                     onClick = {
                         messageWithOptions = null
                         onMessageSelected(null)
                     }
                 ) { Text("Cancelar") }
-            }
+            },
+            dismissButton = null
         )
     }
 

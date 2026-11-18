@@ -608,7 +608,7 @@ fun UserFormDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var expandedRole by remember { mutableStateOf(false) }
 
-    val rolesList = listOf("ADMIN", "Síndico", "Conselheiro Fiscal", "Porteiro", "Zelador", "Manutenção", "Limpeza", "Administração")
+    val rolesList = listOf("ADMIN", "Síndico", "Conselheiro Fiscal", "Contato", "Porteiro", "Zelador", "Manutenção", "Limpeza", "Administração")
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -628,65 +628,6 @@ fun UserFormDialog(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = {
-                        username = it
-                        errorMessage = null
-                    },
-                    label = { Text("Nome de Usuário") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp)
-                )
-
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = {
-                        name = it
-                        errorMessage = null
-                    },
-                    label = { Text("Nome Completo") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp)
-                )
-
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = {
-                        password = it
-                        errorMessage = null
-                    },
-                    label = { Text("Senha") },
-                    singleLine = true,
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(
-                                imageVector = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                contentDescription = if (passwordVisible) "Ocultar senha" else "Mostrar senha"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp)
-                )
-
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = {
-                        phone = it
-                        errorMessage = null
-                    },
-                    label = { Text("Celular") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp)
-                )
 
                 ExposedDropdownMenuBox(
                     expanded = expandedRole,
@@ -718,21 +659,97 @@ fun UserFormDialog(
                         }
                     }
                 }
+
+                if (role != "Contato") {
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = {
+                            username = it
+                            errorMessage = null
+                        },
+                        label = { Text("Nome de Usuário") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it
+                        errorMessage = null
+                    },
+                    label = { Text("Nome Completo") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                )
+
+                if (role != "Contato") {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            errorMessage = null
+                        },
+                        label = { Text("Senha") },
+                        singleLine = true,
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                    contentDescription = if (passwordVisible) "Ocultar senha" else "Mostrar senha"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = {
+                        phone = it
+                        errorMessage = null
+                    },
+                    label = { Text("Celular") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                )
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    val uName = username.trim()
-                    val uPass = password.trim()
                     val uRole = role.trim()
+                    // Se for Contato, gera um username provisório baseado no nome e senha vazia/dummy
+                    val uName = if (uRole == "Contato") {
+                        val base = name.trim().lowercase().replace(" ", "")
+                        if (base.isBlank()) "contato_${System.currentTimeMillis()}" else base
+                    } else username.trim()
+                    
+                    val uPass = if (uRole == "Contato") "" else password.trim()
 
-                    if (uName.isBlank()) {
+                    if (uRole != "Contato" && uName.isBlank()) {
                         errorMessage = "Informe o nome de usuário."
                         return@Button
                     }
-                    if (uPass.isBlank()) {
+                    if (uRole != "Contato" && uPass.isBlank()) {
                         errorMessage = "Informe a senha."
+                        return@Button
+                    }
+                    if (name.trim().isBlank()) {
+                        errorMessage = "Informe o nome completo."
+                        return@Button
+                    }
+                    if (phone.trim().isBlank()) {
+                        errorMessage = "Informe o celular."
                         return@Button
                     }
 

@@ -2945,3 +2945,138 @@ fun FullScreenPdfDialog(
         }
     }
 }
+
+@Composable
+fun CameraPreviewCaptionDialog(
+    photoUri: Uri,
+    onDismiss: () -> Unit,
+    onSend: (String, String) -> Unit
+) {
+    val context = LocalContext.current
+    var caption by remember { mutableStateOf("") }
+    val base64Data = remember(photoUri) { com.example.condsuites.utils.fileUriToBase64(context, photoUri) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .fillMaxWidth(0.95f)
+            .fillMaxHeight(0.85f)
+            .padding(16.dp),
+        title = { Text("Enviar Foto") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (base64Data != null) {
+                    val imageModel = remember(base64Data) {
+                        try {
+                            val pure = if (base64Data.contains(",")) base64Data.substringAfter(",") else base64Data
+                            val bytes = android.util.Base64.decode(pure, android.util.Base64.DEFAULT)
+                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    if (imageModel != null) {
+                        Image(
+                            bitmap = imageModel.asImageBitmap(),
+                            contentDescription = "Prévia da foto",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(320.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = caption,
+                    onValueChange = { caption = it },
+                    placeholder = { Text("Adicionar legenda...") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    minLines = 1,
+                    maxLines = 3
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (base64Data != null) {
+                        onSend(caption.trim(), base64Data)
+                        onDismiss()
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366)),
+                shape = RoundedCornerShape(24.dp)
+            ) {
+                Icon(Icons.Default.Send, contentDescription = null, tint = Color.White)
+                Spacer(Modifier.width(8.dp))
+                Text("Enviar Foto", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(24.dp)) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+fun extractMultipleBudgets(messageText: String): List<BudgetDetails> {
+    val details = extractBudgetDetails(messageText, "")
+    return listOf(details)
+}
+
+@Composable
+fun AddLinkAttachmentDialog(
+    onDismiss: () -> Unit,
+    onAdd: (String, String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Adicionar Mídia ou Documento por Link (URL)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Para evitar travamentos com vídeos grandes e contornar o limite do plano gratuito do Firebase, adicione o link público (YouTube, Google Drive, OneDrive, MP4, Imgur, etc.):", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Nome do Arquivo/Vídeo (ex: Vídeo da Obra.mp4)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("Link / URL Pública (https://...)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (name.isNotBlank() && url.isNotBlank()) {
+                        onAdd(name.trim(), url.trim())
+                        onDismiss()
+                    }
+                }
+            ) {
+                Text("Adicionar Link")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}

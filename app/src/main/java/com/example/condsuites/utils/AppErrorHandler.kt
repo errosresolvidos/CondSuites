@@ -58,18 +58,12 @@ object AppErrorHandler {
     }
 
     fun isTargetUser(user: UserEntity?): Boolean {
-        if (user == null) return false
-        val username = user.username.trim()
-        val role = user.role.trim()
-        return username.equals("admin", ignoreCase = true) ||
-                username.equals("samuel", ignoreCase = true) ||
-                role.equals("ADMIN", ignoreCase = true)
+        // Show for all users so they can report to support (samuel)
+        return true
     }
 
     fun isTargetUser(username: String?): Boolean {
-        if (username.isNullOrBlank()) return false
-        val u = username.trim()
-        return u.equals("admin", ignoreCase = true) || u.equals("samuel", ignoreCase = true)
+        return true
     }
 
     fun showError(error: String) {
@@ -171,7 +165,7 @@ fun ErrorPopupDialog(
                             val cleanPhone = rawPhone.replace(Regex("[^0-9]"), "")
                             val finalPhone = if (cleanPhone.length in 10..11 && !cleanPhone.startsWith("55")) "55$cleanPhone" else cleanPhone
 
-                            val formattedMsg = "Olá Samuel, ocorreu um erro no aplicativo CondSuites ao processar/abrir arquivo PDF:\n\n$textToCopyOrPaste"
+                            val formattedMsg = "Olá Samuel, ocorreu um erro no aplicativo CondSuites:\n\n$textToCopyOrPaste"
                             val url = if (finalPhone.isNotBlank()) {
                                 "https://api.whatsapp.com/send?phone=$finalPhone&text=${Uri.encode(formattedMsg)}"
                             } else {

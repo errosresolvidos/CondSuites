@@ -80,8 +80,9 @@ fun generateElevatorMaintenanceHtmlReport(
     val serviceCount = occurrences.count { getElevatorTypeForOccurrence(it) == "Elevador Serviço" }
     val openCount = occurrences.count { it.occurrence.status == "ABERTA" }
     val closedCount = occurrences.count { it.occurrence.status == "FINALIZADA" }
+    val archivedCount = occurrences.count { it.occurrence.status == "ARQUIVADA" }
     val urgentCount = occurrences.count { it.occurrence.isUrgent }
-    val resRate = if (totalCount > 0) (closedCount * 100 / totalCount) else 0
+    val resRate = if (totalCount > 0) ((closedCount + archivedCount) * 100 / totalCount) else 0
     val nowStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
 
     val html = StringBuilder()
@@ -112,6 +113,7 @@ fun generateElevatorMaintenanceHtmlReport(
                 .badge-general { background: #757575; }
                 .badge-open { background: #0288D1; }
                 .badge-closed { background: #388E3C; }
+                .badge-archived { background: #546E7A; }
                 .badge-urgent { background: #D32F2F; }
                 .signatures { margin-top: 40px; width: 100%; page-break-inside: avoid; }
                 .sig-box { width: 45%; display: inline-block; text-align: center; font-size: 11px; margin-top: 20px; }
@@ -159,7 +161,7 @@ fun generateElevatorMaintenanceHtmlReport(
             <p style="font-size: 11px; color: #444; margin: 4px 0 12px 0;">
                 Relatório analítico do histórico operacional dos elevadores para controle da gestão predial e acompanhamento da empresa conservadora de elevadores.
                 ${if (socialCount > serviceCount) "Maior incidência observada no <strong>Elevador Social</strong> ($socialCount ocorrências)." else if (serviceCount > socialCount) "Maior incidência observada no <strong>Elevador de Serviço</strong> ($serviceCount ocorrências)." else "Volume de chamados equivalente entre Elevador Social e de Serviço ($socialCount chamados cada)."}
-                Taxa de resolução atual de <strong>$resRate%</strong> ($closedCount finalizadas e $openCount em aberto de $totalCount registradas).
+                Taxa de resolução atual de <strong>$resRate%</strong> ($closedCount finalizadas, $archivedCount arquivadas e $openCount em aberto de $totalCount registradas).
             </p>
 
             <div class="section-title">📋 Detalhamento das Ocorrências</div>
@@ -191,7 +193,11 @@ fun generateElevatorMaintenanceHtmlReport(
                 "Elevador Serviço" -> "badge-service"
                 else -> "badge-general"
             }
-            val statusClass = if (item.occurrence.status == "FINALIZADA") "badge-closed" else "badge-open"
+            val statusClass = when (item.occurrence.status) {
+                "FINALIZADA" -> "badge-closed"
+                "ARQUIVADA" -> "badge-archived"
+                else -> "badge-open"
+            }
             val urgentBadge = if (item.occurrence.isUrgent) "<span class='badge badge-urgent'>URGENTE</span>" else "Normal"
             val msgCount = item.messages.size
 
@@ -241,8 +247,9 @@ fun generateElevatorMaintenanceTextReport(
     val serviceCount = occurrences.count { getElevatorTypeForOccurrence(it) == "Elevador Serviço" }
     val openCount = occurrences.count { it.occurrence.status == "ABERTA" }
     val closedCount = occurrences.count { it.occurrence.status == "FINALIZADA" }
+    val archivedCount = occurrences.count { it.occurrence.status == "ARQUIVADA" }
     val urgentCount = occurrences.count { it.occurrence.isUrgent }
-    val resRate = if (totalCount > 0) (closedCount * 100 / totalCount) else 0
+    val resRate = if (totalCount > 0) ((closedCount + archivedCount) * 100 / totalCount) else 0
     val nowStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
 
     val sb = StringBuilder()
@@ -257,7 +264,7 @@ fun generateElevatorMaintenanceTextReport(
     sb.append(" • Total de Chamados: $totalCount\n")
     sb.append(" • Elevador Social: $socialCount | Elevador Serviço: $serviceCount\n")
     sb.append(" • Chamados Urgentes: $urgentCount\n")
-    sb.append(" • Status: $closedCount Concluídas / $openCount Em Aberto ($resRate% Solucionadas)\n")
+    sb.append(" • Status: $closedCount Concluídas / $archivedCount Arquivadas / $openCount Em Aberto ($resRate% Solucionadas/Arquivadas)\n")
     sb.append("--------------------------------------------------\n\n")
 
     if (occurrences.isEmpty()) {
@@ -329,6 +336,7 @@ fun ReportsElevatorOccurrencesScreen(dao: AppDao, context: Context) {
                 "ABERTA" -> item.occurrence.status == "ABERTA"
                 "EM_ESPERA" -> item.occurrence.status == "EM_ESPERA"
                 "FINALIZADA" -> item.occurrence.status == "FINALIZADA"
+                "ARQUIVADA" -> item.occurrence.status == "ARQUIVADA"
                 else -> true
             }
 
@@ -384,7 +392,8 @@ fun ReportsElevatorOccurrencesScreen(dao: AppDao, context: Context) {
     val serviceCount = filteredList.count { getElevatorTypeForOccurrence(it) == "Elevador Serviço" }
     val urgentCount = filteredList.count { it.occurrence.isUrgent }
     val closedCount = filteredList.count { it.occurrence.status == "FINALIZADA" }
-    val resRate = if (totalCount > 0) (closedCount * 100 / totalCount) else 0
+    val archivedCount = filteredList.count { it.occurrence.status == "ARQUIVADA" }
+    val resRate = if (totalCount > 0) ((closedCount + archivedCount) * 100 / totalCount) else 0
 
     val activeFilterCount = (if (selectedElevatorFilter != "Todos") 1 else 0) +
             (if (selectedStatusFilter != "Todos") 1 else 0) +
@@ -534,7 +543,7 @@ fun ReportsElevatorOccurrencesScreen(dao: AppDao, context: Context) {
         }
 
         item {
-            Text("Ocorrências Registradas (${filteredList.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("Ocorrências Registradas/Arquivadas (${filteredList.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         }
 
         if (filteredList.isEmpty()) {
@@ -757,6 +766,7 @@ fun ElevatorAdvancedFiltersDialog(
                         FilterChip(selected = selectedStatusFilter == "Todos", onClick = { onStatusChange("Todos") }, label = { Text("Todos", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
                         FilterChip(selected = selectedStatusFilter == "ABERTA", onClick = { onStatusChange("ABERTA") }, label = { Text("Abertas", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
                         FilterChip(selected = selectedStatusFilter == "FINALIZADA", onClick = { onStatusChange("FINALIZADA") }, label = { Text("Fechadas", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
+                        FilterChip(selected = selectedStatusFilter == "ARQUIVADA", onClick = { onStatusChange("ARQUIVADA") }, label = { Text("Arquivadas", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
                     }
                 }
 

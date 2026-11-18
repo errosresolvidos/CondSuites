@@ -432,12 +432,37 @@ fun AppMainLayout(
         val context = LocalContext.current
         AlertDialog(
             onDismissRequest = { showPhoneBookDialog = false },
-            title = { Text("Contatos") },
+            title = { 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Contatos")
+                    val portaria = users.firstOrNull { it.role == "Contato" }
+                    if (portaria != null && portaria.phone.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clickable {
+                                    val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${portaria.phone}"))
+                                    context.startActivity(intent)
+                                }
+                                .padding(4.dp)
+                        ) {
+                            Text("Portaria", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Default.Phone, contentDescription = "Ligar para Portaria", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            },
             text = {
-                val excludedUsernames = listOf("usuario", "usuario2", "usuario 3")
+                val excludedUsernames = listOf("usuario", "usuario2", "usuario 3", "zelador")
                 val filteredUsers = users.filter { 
                     it.username != currentUser.username && 
-                    it.username !in excludedUsernames &&
+                    it.username.lowercase() !in excludedUsernames &&
+                    !it.name.contains("zelador teste", ignoreCase = true) &&
                     it.role in listOf("Conselheiro Fiscal", "Zelador", "Síndico") 
                 }
                 if (filteredUsers.isEmpty()) {

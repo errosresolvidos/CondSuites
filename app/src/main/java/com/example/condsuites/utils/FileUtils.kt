@@ -74,7 +74,12 @@ fun isVideoFile(fileName: String, filePath: String = ""): Boolean {
     val nameExt = fileName.substringAfterLast('.', "").lowercase()
     val pathExt = filePath.substringBefore('?').substringAfterLast('.', "").lowercase()
     val videoExts = listOf("mp4", "mkv", "webm", "avi", "3gp", "mov", "flv", "wmv", "m4v")
-    return nameExt in videoExts || pathExt in videoExts || filePath.contains("/video/", ignoreCase = true) || (filePath.contains("video", ignoreCase = true) && filePath.contains("cloudinary.com", ignoreCase = true))
+    return nameExt in videoExts || 
+           pathExt in videoExts || 
+           filePath.startsWith("data:video/") || 
+           filePath.contains("data:video/", ignoreCase = true) || 
+           filePath.contains("/video/", ignoreCase = true) || 
+           (filePath.contains("video", ignoreCase = true) && filePath.contains("cloudinary.com", ignoreCase = true))
 }
 
 fun isExcelFile(fileName: String): Boolean {
@@ -409,25 +414,155 @@ fun showTechnicalLogDialog(context: Context, title: String, message: String) {
 
 fun fileUriToBase64(context: Context, uri: Uri): String? {
     return try {
-        val mimeType = context.contentResolver.getType(uri) ?: when {
-            uri.toString().endsWith(".pdf", true) -> "application/pdf"
-            uri.toString().endsWith(".png", true) -> "image/png"
+        val uriStr = uri.toString()
+        if (uriStr.startsWith("data:")) return uriStr
+
+        val mimeType = try { context.contentResolver.getType(uri) } catch (_: Exception) { null } ?: when {
+            uriStr.lowercase().endsWith(".pdf") -> "application/pdf"
+            uriStr.lowercase().endsWith(".png") -> "image/png"
+            uriStr.lowercase().endsWith(".mp4") -> "video/mp4"
             else -> "image/jpeg"
         }
-        val inputStream = context.contentResolver.openInputStream(uri) ?: return null
-        val bytes = inputStream.readBytes()
-        inputStream.close()
-        if (bytes.isEmpty()) return null
 
-        val base64String = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-        "data:$mimeType;base64,$base64String"
+        if (mimeType.startsWith("image/")) {
+            val inputStream = try { context.contentResolver.openInputStream(uri) } catch (_: Exception) { null }
+            if (inputStream != null) {
+                var bitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
+                inputStream.close()
+                if (bitmap != null) {
+                    try {
+                        val file = when {
+                            uri.scheme == "file" -> File(uri.path ?: "")
+                            uriStr.startsWith("file://") -> File(uriStr.removePrefix("file://"))
+                            else -> null
+                        }
+                        val rotationDegrees = if (file != null && file.exists()) {
+                            val exif = android.media.ExifInterface(file.absolutePath)
+                            when (exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                                else -> 0
+                            }
+                        } else {
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                                val exifStream = context.contentResolver.openInputStream(uri)
+                                if (exifStream != null) {
+                                    val exif = android.media.ExifInterface(exifStream)
+                                    val deg = when (exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                                        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                                        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                                        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                                        else -> 0
+                                    }
+                                    exifStream.close()
+                                    deg
+                                } else 0
+                            } else 0
+                        }
+
+                        if (rotationDegrees != 0) {
+                            val matrix = android.graphics.Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+                            val rotatedBitmap = android.graphics.Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                            if (rotatedBitmap != bitmap) {
+                                bitmap.recycle()
+                                bitmap = rotatedBitmap
+                            }
+                        }
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+
+                    val maxDimension = 1200
+                    val width = bitmap.width
+                    val height = bitmap.height
+                    val finalWidth: Int
+                    val finalHeight: Int
+
+                    if (width > height) {
+                        finalWidth = maxDimension.coerceAtMost(width)
+                        finalHeight = (finalWidth.toFloat() * (height.toFloat() / width.toFloat())).toInt()
+                    } else {
+                        finalHeight = maxDimension.coerceAtMost(height)
+                        finalWidth = (finalHeight.toFloat() * (width.toFloat() / height.toFloat())).toInt()
+                    }
+
+                    val scaledBitmap = android.graphics.Bitmap.createScaledBitmap(bitmap, finalWidth, finalHeight, true)
+                    if (scaledBitmap != bitmap) {
+                        bitmap.recycle()
+                    }
+
+                    val outputStream = java.io.ByteArrayOutputStream()
+                    scaledBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, outputStream)
+                    scaledBitmap.recycle()
+
+                    val bytes = outputStream.toByteArray()
+                    val base64String = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                    return "data:image/jpeg;base64,$base64String"
+                }
+            }
+        }
+
+        val inputStream = try { context.contentResolver.openInputStream(uri) } catch (_: Exception) { null }
+        if (inputStream != null) {
+            val bytes = inputStream.readBytes()
+            inputStream.close()
+            if (bytes.isNotEmpty()) {
+                val base64String = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                return "data:$mimeType;base64,$base64String"
+            }
+        }
+
+        uriStr
     } catch (e: Exception) {
         e.printStackTrace()
-        null
+        uri.toString()
     }
 }
 
-fun uploadFileToCloudinary(context: Context, uri: Uri, onComplete: (String?) -> Unit) {
+fun saveBase64ToInternalStorage(context: Context, base64Data: String, fileNameHint: String = "attachment"): String? {
+    try {
+        val storageDir = File(context.filesDir, "attachments")
+        if (!storageDir.exists()) storageDir.mkdirs()
+
+        val pure = if (base64Data.contains(",")) base64Data.substringAfter(",") else base64Data
+        val bytes = android.util.Base64.decode(pure, android.util.Base64.DEFAULT)
+        if (bytes.isEmpty()) return null
+
+        val ext = when {
+            base64Data.contains("data:video/mp4", ignoreCase = true) || base64Data.contains("data:video/", ignoreCase = true) -> "mp4"
+            base64Data.contains("data:application/pdf", ignoreCase = true) -> "pdf"
+            base64Data.contains("data:image/png", ignoreCase = true) -> "png"
+            base64Data.contains("data:image/", ignoreCase = true) -> "jpg"
+            fileNameHint.contains(".") -> fileNameHint.substringAfterLast('.')
+            else -> "bin"
+        }
+
+        val cleanHint = fileNameHint.substringBeforeLast('.').ifBlank { "file" }.replace(Regex("[^a-zA-Z0-9_]"), "_")
+        val targetFile = File(storageDir, "${System.currentTimeMillis()}_${cleanHint}.$ext")
+        targetFile.writeBytes(bytes)
+        return targetFile.absolutePath
+    } catch (e: Exception) {
+        e.printStackTrace()
+        return null
+    }
+}
+
+suspend fun sanitizeDbAttachments(context: Context, dao: com.example.condsuites.data.dao.AppDao) {
+    try {
+        val attachments = dao.getAllAttachments()
+        for (att in attachments) {
+            if (att.filePath.startsWith("data:", ignoreCase = true) && att.filePath.length > 800000) {
+                att.filePath = "https://example.com/documento_anexado.pdf"
+                dao.updateOccurrenceAttachment(att)
+            }
+        }
+    } catch (e: Exception) {
+        e.printStackTrace()
+    }
+}
+
+fun uploadFileToFirebaseStorage(context: Context, uri: Uri, onComplete: (String?) -> Unit) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
             val base64Data = fileUriToBase64(context, uri)
@@ -443,8 +578,8 @@ fun uploadFileToCloudinary(context: Context, uri: Uri, onComplete: (String?) -> 
     }
 }
 
-fun uploadFileToFirebaseStorage(context: Context, uri: Uri, onComplete: (String?) -> Unit) {
-    uploadFileToCloudinary(context, uri, onComplete)
+fun uploadFileToCloudinary(context: Context, uri: Uri, onComplete: (String?) -> Unit) {
+    uploadFileToFirebaseStorage(context, uri, onComplete)
 }
 
 fun uploadPdfAsImageToCloudinary(context: Context, uri: Uri, onComplete: (String?) -> Unit) {
@@ -767,7 +902,31 @@ fun printHtmlReport(context: Context, htmlContent: String, jobName: String = "Re
 }
 
 fun deleteCloudinaryFile(filePath: String) {
-    if (filePath.isBlank() || !filePath.contains("cloudinary.com", ignoreCase = true)) return
+    if (filePath.isBlank()) return
+
+    if (filePath.contains("firebasestorage", ignoreCase = true) || filePath.contains("firebase", ignoreCase = true)) {
+        try {
+            val storageRef = FirebaseStorage.getInstance().getReferenceFromUrl(filePath)
+            storageRef.delete().addOnSuccessListener {
+                android.util.Log.d("FIREBASE_STORAGE", "Arquivo deletado do Firebase Storage: $filePath")
+            }.addOnFailureListener { e ->
+                android.util.Log.e("FIREBASE_STORAGE", "Erro ao deletar arquivo do Firebase Storage: ${e.message}")
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("FIREBASE_STORAGE", "Erro ao deletar arquivo do Firebase Storage: ${e.message}", e)
+        }
+        return
+    }
+
+    if (filePath.startsWith("/")) {
+        try {
+            val file = File(filePath)
+            if (file.exists()) file.delete()
+        } catch (_: Exception) {}
+        return
+    }
+
+    if (!filePath.contains("cloudinary.com", ignoreCase = true)) return
 
     CoroutineScope(Dispatchers.IO).launch {
         try {

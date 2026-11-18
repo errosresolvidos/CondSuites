@@ -32,6 +32,7 @@ import com.example.condsuites.data.model.ServiceInstallmentEntity
 import com.example.condsuites.data.model.ServiceOrderEntity
 import com.example.condsuites.data.model.UnitEntity
 import com.example.condsuites.data.model.UserEntity
+import kotlinx.coroutines.launch
 
 @Database(
     entities = [
@@ -54,7 +55,19 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile private var INSTANCE: AppDatabase? = null
 
+        private fun configureCursorWindowSize() {
+            try {
+                val clazz = Class.forName("android.database.sqlite.CursorWindow")
+                val field = clazz.getDeclaredField("sCursorWindowSize")
+                field.isAccessible = true
+                field.set(null, 100 * 1024 * 1024) // 100MB window limit
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
+            configureCursorWindowSize()
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
@@ -64,6 +77,15 @@ abstract class AppDatabase : RoomDatabase() {
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
+
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    try {
+                        com.example.condsuites.utils.sanitizeDbAttachments(context.applicationContext, instance.appDao())
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                }
+
                 instance
             }
         }
