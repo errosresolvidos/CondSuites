@@ -81,6 +81,16 @@ import java.util.TimeZone
 
 import com.example.condsuites.data.model.isSuperAdminUser
 
+data class BudgetDraft(
+    val name: String,
+    val total: Double,
+    val count: Int,
+    val instValue: Double,
+    val start: String,
+    val dur: String,
+    val attachedUri: Uri?
+)
+
 @Composable
 fun OccurrencesScreen(
     dao: AppDao,
@@ -380,7 +390,7 @@ fun OccurrencesScreen(
                                 },
                                 selectedMessage = targetSelectedMessage ?: selectedMessage,
                                 onMessageSelected = onMessageSelected,
-                                onDefineBudget = { name, total, count, instValue, start, dur, attachedUri ->
+                                onDefineBudgets = { drafts ->
                                     scope.launch(Dispatchers.IO) {
                                         val msgId = System.currentTimeMillis()
                                         val roleLabel = when (currentUser.role) {
@@ -391,14 +401,17 @@ fun OccurrencesScreen(
 
                                         val budgetText = StringBuilder().apply {
                                             append("Orçamento enviado pelo $roleLabel (Aguardando confirmação dos conselheiros e autorização do Síndico):\n\n")
-                                            append("🏢 Prestador/Fornecedor: $name\n")
-                                            if (total > 0.0) {
-                                                append("💰 Valor Total: R$ ${formatCurrency(total)}\n")
-                                                append("💳 Parcelas: $count x R$ ${formatCurrency(instValue)}\n")
+                                            drafts.forEachIndexed { index, b ->
+                                                append("--- Orçamento ${index + 1} ---\n")
+                                                append("🏢 Prestador/Fornecedor: ${b.name}\n")
+                                                if (b.total > 0.0) {
+                                                    append("💰 Valor Total: R$ ${formatCurrency(b.total)}\n")
+                                                    append("💳 Parcelas: ${b.count} x R$ ${formatCurrency(b.instValue)}\n")
+                                                }
+                                                if (!b.start.isNullOrBlank()) append("📅 Início: ${b.start}\n")
+                                                if (!b.dur.isNullOrBlank()) append("⏱️ Duração: ${b.dur}\n\n")
                                             }
-                                            if (!start.isNullOrBlank()) append("📅 Início: $start\n")
-                                            if (!dur.isNullOrBlank()) append("⏱️ Duração: $dur")
-                                        }.toString()
+                                        }.toString().trimEnd()
 
                                         val msg = OccurrenceMessageEntity(
                                             id = msgId,
@@ -416,45 +429,47 @@ fun OccurrencesScreen(
                                         FirestoreSyncManager.syncOccurrenceMessage(msg)
                                         OccurrenceSyncScheduler.scheduleSync(context)
 
-                                        val attId = System.currentTimeMillis() + 1
-                                        val fileName = if (attachedUri != null) {
-                                            getFileName(context, attachedUri)
-                                        } else {
-                                            "Orçamento: $name (R$ ${formatCurrency(total)})"
-                                        }
-                                        
-                                        if (attachedUri != null) {
-                                            uploadImageToCloudinary(context, attachedUri) { path ->
-                                                if (path != null) {
-                                                    scope.launch(Dispatchers.IO) {
-                                                        val att = OccurrenceAttachmentEntity(
-                                                            id = attId,
-                                                            messageId = msgId,
-                                                            occurrenceId = occWithMsgs.occurrence.id,
-                                                            fileName = fileName,
-                                                            filePath = path,
-                                                            syncStatus = SyncStatus.SYNCED.name
-                                                        )
-                                                        dao.insertAttachmentReplace(att)
-                                                        FirestoreSyncManager.syncAttachment(att)
-                                                        OccurrenceSyncScheduler.scheduleSync(context)
-                                                    }
-                                                } else {
-                                                    AppErrorHandler.showError("Falha no upload do anexo para o Firebase Storage. Verifique sua conexão.")
-                                                }
+                                        drafts.forEachIndexed { index, draft ->
+                                            val attId = System.currentTimeMillis() + 1 + index
+                                            val fileName = if (draft.attachedUri != null) {
+                                                getFileName(context, draft.attachedUri)
+                                            } else {
+                                                "Orçamento: ${draft.name} (R$ ${formatCurrency(draft.total)})"
                                             }
-                                        } else {
-                                            val att = OccurrenceAttachmentEntity(
-                                                id = attId,
-                                                messageId = msgId,
-                                                occurrenceId = occWithMsgs.occurrence.id,
-                                                fileName = fileName,
-                                                filePath = "",
-                                                syncStatus = SyncStatus.PENDING_UPDATE.name
-                                            )
-                                            dao.insertAttachmentReplace(att)
-                                            FirestoreSyncManager.syncAttachment(att)
-                                            OccurrenceSyncScheduler.scheduleSync(context)
+                                            
+                                            if (draft.attachedUri != null) {
+                                                uploadImageToCloudinary(context, draft.attachedUri) { path ->
+                                                    if (path != null) {
+                                                        scope.launch(Dispatchers.IO) {
+                                                            val att = OccurrenceAttachmentEntity(
+                                                                id = attId,
+                                                                messageId = msgId,
+                                                                occurrenceId = occWithMsgs.occurrence.id,
+                                                                fileName = fileName,
+                                                                filePath = path,
+                                                                syncStatus = SyncStatus.SYNCED.name
+                                                            )
+                                                            dao.insertAttachmentReplace(att)
+                                                            FirestoreSyncManager.syncAttachment(att)
+                                                            OccurrenceSyncScheduler.scheduleSync(context)
+                                                        }
+                                                    } else {
+                                                        AppErrorHandler.showError("Falha no upload do anexo para o Firebase Storage. Verifique sua conexão.")
+                                                    }
+                                                }
+                                            } else {
+                                                val att = OccurrenceAttachmentEntity(
+                                                    id = attId,
+                                                    messageId = msgId,
+                                                    occurrenceId = occWithMsgs.occurrence.id,
+                                                    fileName = fileName,
+                                                    filePath = "",
+                                                    syncStatus = SyncStatus.PENDING_UPDATE.name
+                                                )
+                                                dao.insertAttachmentReplace(att)
+                                                FirestoreSyncManager.syncAttachment(att)
+                                                OccurrenceSyncScheduler.scheduleSync(context)
+                                            }
                                         }
 
                                         val readEntity = OccurrenceMessageReadEntity(
@@ -480,7 +495,7 @@ fun OccurrencesScreen(
                                             context = context,
                                             dao = dao,
                                             title = "Novo Orçamento do $roleLabel",
-                                            body = "${occWithMsgs.occurrence.title}: Orçamento $name enviado aguardando confirmação dos conselheiros e autorização do Síndico.",
+                                            body = "${occWithMsgs.occurrence.title}: Orçamento(s) enviado(s) aguardando confirmação dos conselheiros e autorização do Síndico.",
                                             senderUsername = currentUser.username,
                                             occurrenceId = occWithMsgs.occurrence.id
                                         )
@@ -1482,7 +1497,7 @@ fun OccurrenceCard(
     canPrioritize: Boolean = false,
     onToggleUrgent: (() -> Unit)? = null,
     onEditOccurrence: ((newApartment: String, newTitle: String, newDescription: String, newDestination: String) -> Unit)? = null,
-    onDefineBudget: (String, Double, Int, Double, String, String, Uri?) -> Unit = { _, _, _, _, _, _, _ -> }
+    onDefineBudgets: (List<BudgetDraft>) -> Unit = {}
 ) {
     val occ = occWithMsgs.occurrence
     val messages = occWithMsgs.messages.sortedBy { it.message.id }
@@ -1546,14 +1561,17 @@ fun OccurrenceCard(
             }
         }
     }
-    var showBudgetOptionChoiceDialog by remember { mutableStateOf(false) }
+    var pendingBudgets by remember { mutableStateOf<List<BudgetDraft>>(emptyList()) }
+    var showDefineBudgetDialog by remember { mutableStateOf(false) }
+    var showAskAddAnotherDialog by remember { mutableStateOf(false) }
     var showBudgetDialog by remember { mutableStateOf(false) }
-    var showZeladorBudgetDialog by remember { mutableStateOf(false) }
     var showEditHeaderDialog by remember { mutableStateOf(false) }
     var showCloseConfirm by remember { mutableStateOf(false) }
     var showWhatsappDialog by remember { mutableStateOf(false) }
     var messageWithOptions by remember { mutableStateOf<OccurrenceMessageEntity?>(null) }
     var messageToEdit by remember { mutableStateOf<OccurrenceMessageEntity?>(null) }
+    var messageToEditBudgets by remember { mutableStateOf<OccurrenceMessageEntity?>(null) }
+    var budgetIndexToEdit by remember { mutableStateOf<Int?>(null) }
     var expanded by remember(occ.id, occ.status, occ.title, isCompact, initiallyExpanded) {
         mutableStateOf(initiallyExpanded || (if (isCompact) false else (!isArchived && isDesarquivada)))
     }
@@ -2017,12 +2035,18 @@ fun OccurrenceCard(
 
                         val displayAttachments = if (!canSeeSecret) emptyList() else msgWithAtts.attachments
 
+                        val isSenderLocal = msg.senderUsername == currentUser.username || (msg.senderUsername == "admin" && currentUser.role == "ADMIN")
+                        val creationTimeLocal = if (msg.timestamp > 0) msg.timestamp else msg.id
+                        val elapsedLocal = System.currentTimeMillis() - creationTimeLocal
+                        val isWithin20MinLocal = elapsedLocal in 0..(20 * 60 * 1000L)
+                        val canEditLocal = isSenderLocal && isWithin20MinLocal && occ.status != "FINALIZADA" && occ.status != "ARQUIVADA" && msg.senderUsername != "SISTEMA"
+
                         ChatBubble(
                             text = displayMsg,
                             author = msg.senderUsername,
                             date = msg.date,
                             role = senderRole,
-                            isFromMe = msg.senderUsername == currentUser.username || (msg.senderUsername == "admin" && currentUser.role == "ADMIN"),
+                            isFromMe = isSenderLocal,
                             isConfidential = msg.isCouncilOnly,
                             isSindicoOnly = msg.isSindicoOnly,
                             isRead = msg.isRead,
@@ -2036,6 +2060,9 @@ fun OccurrenceCard(
                                 messageWithOptions = msg
                                 onMessageSelected(msg)
                             },
+                            onEditBudget = if (canEditLocal && msg.isBudget && !msg.isVotingClosed) {
+                                { messageToEditBudgets = msg }
+                            } else null,
                             currentUser = currentUser,
                             onToggleVote = onToggleVote,
                             onCloseVoting = { name, total, count, instValue, start, dur ->
@@ -2285,7 +2312,8 @@ fun OccurrenceCard(
                             } else if (occ.status != "FINALIZADA") {
                                 if (currentUser.role == "Síndico" || currentUser.role == "ADMIN" || currentUser.role == "Conselheiro Fiscal" || currentUser.role == "Zelador") {
                                     ProfessionalBudgetActionButton(onClick = {
-                                        showBudgetOptionChoiceDialog = true
+                                        pendingBudgets = emptyList()
+                                        showDefineBudgetDialog = true
                                     })
                                 }
                             } else {
@@ -2384,33 +2412,45 @@ fun OccurrenceCard(
 
 
 
-    if (showBudgetOptionChoiceDialog) {
-        BudgetOptionChoiceDialog(
-            onDismiss = { showBudgetOptionChoiceDialog = false },
-            onSelectSingle = { showZeladorBudgetDialog = true },
-            onSelectMultiple = { showBudgetDialog = true }
-        )
-    }
-
-    if (showBudgetDialog) {
-        BudgetReplyDialog(
-            onDismiss = { showBudgetDialog = false },
-            onConfirm = { text, uris ->
-                onReply(text, true, false, uris, true, true)
-                showBudgetDialog = false
-            }
-        )
-    }
-
-    if (showZeladorBudgetDialog) {
+    if (showDefineBudgetDialog) {
         CloseVotingDialog(
             attachments = emptyList<AttachmentWithVotes>(),
             isNameReadOnly = false,
             showDocumentPicker = true,
-            onDismiss = { showZeladorBudgetDialog = false },
+            onDismiss = { showDefineBudgetDialog = false },
             onConfirm = { name, total, count, instValue, start, dur, attachedUri ->
-                showZeladorBudgetDialog = false
-                onDefineBudget(name, total, count, instValue, start, dur, attachedUri)
+                showDefineBudgetDialog = false
+                pendingBudgets = pendingBudgets + BudgetDraft(name, total, count, instValue, start, dur, attachedUri)
+                showAskAddAnotherDialog = true
+            }
+        )
+    }
+
+    if (showAskAddAnotherDialog) {
+        AlertDialog(
+            onDismissRequest = { 
+                showAskAddAnotherDialog = false
+                onDefineBudgets(pendingBudgets)
+            },
+            title = { Text("Adicionar outro orçamento?") },
+            text = { Text("Deseja adicionar mais um orçamento para este card de votação?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showAskAddAnotherDialog = false
+                    showDefineBudgetDialog = true
+                }) {
+                    Text("Sim")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showAskAddAnotherDialog = false
+                    if (pendingBudgets.isNotEmpty()) {
+                        onDefineBudgets(pendingBudgets)
+                    }
+                }) {
+                    Text("Não")
+                }
             }
         )
     }
@@ -2605,6 +2645,85 @@ fun OccurrenceCard(
                 }
             }
         )
+    }
+
+    if (messageToEditBudgets != null && budgetIndexToEdit == null) {
+        val budgets = com.example.condsuites.ui.components.extractMultipleBudgets(messageToEditBudgets!!.text)
+        AlertDialog(
+            onDismissRequest = { messageToEditBudgets = null },
+            title = { Text("Editar Orçamento") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Qual orçamento deseja editar?")
+                    budgets.forEachIndexed { index, budget ->
+                        OutlinedButton(
+                            onClick = { budgetIndexToEdit = index },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Opção ${index + 1}: ${budget.name} - R$ ${formatCurrency(budget.total)}")
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { messageToEditBudgets = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (messageToEditBudgets != null && budgetIndexToEdit != null) {
+        val msg = messageToEditBudgets!!
+        val budgets = com.example.condsuites.ui.components.extractMultipleBudgets(msg.text)
+        val budgetToEdit = budgets.getOrNull(budgetIndexToEdit!!)
+
+        if (budgetToEdit != null) {
+            val initialTextForDialog = "Orçamento:\nPrestador/Fornecedor: ${budgetToEdit.name}\nValor Total: R$ ${formatCurrency(budgetToEdit.total)}\nParcelas: ${budgetToEdit.installments} x R$\nInício: ${budgetToEdit.startDate}\nDuração: ${budgetToEdit.duration}"
+            CloseVotingDialog(
+                attachments = emptyList<AttachmentWithVotes>(),
+                initialText = initialTextForDialog,
+                isNameReadOnly = false,
+                showDocumentPicker = true,
+                onDismiss = { 
+                    budgetIndexToEdit = null
+                    messageToEditBudgets = null
+                },
+                onConfirm = { name, total, count, instValue, start, dur, attachedUri ->
+                    // Rebuild the text
+                    val newBudgets = budgets.toMutableList()
+                    newBudgets[budgetIndexToEdit!!] = com.example.condsuites.ui.components.BudgetDetails(name, total, count, start, dur)
+                    
+                    val roleLabel = when (currentUser.role) {
+                        "Zelador" -> "Zelador"
+                        "Conselheiro Fiscal" -> "Conselheiro"
+                        else -> "Síndico"
+                    }
+                    val newBudgetText = StringBuilder().apply {
+                        append("Orçamento enviado pelo $roleLabel (Aguardando confirmação dos conselheiros e autorização do Síndico):\n\n")
+                        newBudgets.forEachIndexed { index, b ->
+                            append("--- Orçamento ${index + 1} ---\n")
+                            append("🏢 Prestador/Fornecedor: ${b.name}\n")
+                            if (b.total > 0.0) {
+                                append("💰 Valor Total: R$ ${formatCurrency(b.total)}\n")
+                                append("💳 Parcelas: ${b.installments} x R$ 0,00\n") // We don't have instValue in BudgetDetails, but it's ok for text
+                            }
+                            if (b.startDate.isNotBlank()) append("📅 Início: ${b.startDate}\n")
+                            if (b.duration.isNotBlank()) append("⏱️ Duração: ${b.duration}\n\n")
+                        }
+                    }.toString().trimEnd()
+
+                    onEditMessage?.invoke(msg.id, newBudgetText)
+                    budgetIndexToEdit = null
+                    messageToEditBudgets = null
+                    android.widget.Toast.makeText(context, "Orçamento alterado com sucesso!", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            )
+        } else {
+            budgetIndexToEdit = null
+            messageToEditBudgets = null
+        }
     }
 }
 

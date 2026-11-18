@@ -778,6 +778,7 @@ fun BudgetVotingCard(
     onLongClick: () -> Unit = {},
     onToggleVote: (Long, String) -> Unit,
     onCloseVoting: (String?, Double?, Int?, Double?, String?, String?) -> Unit = { _, _, _, _, _, _ -> },
+    onEditBudget: (() -> Unit)? = null,
     onOpenImage: (String) -> Unit,
     onOpenPdf: (String, String) -> Unit = { _, _ -> },
     userRoleMap: Map<String, String> = emptyMap(),
@@ -858,6 +859,12 @@ fun BudgetVotingCard(
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (onEditBudget != null) {
+                                IconButton(onClick = { onEditBudget.invoke() }, modifier = Modifier.size(24.dp)) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Editar", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
                             if (isConfidential || isSindicoOnly) {
                                 Icon(
                                     Icons.Default.Lock,
@@ -1357,16 +1364,25 @@ fun BudgetVotingCard(
                     if (canSindicoAuthorize) {
                         Button(
                             onClick = {
-                                val details = extractBudgetDetails(text, "")
-                                val name = details.name.takeIf { it.isNotBlank() } 
-                                    ?: attachments.maxByOrNull { a -> a.votes.count { it.voteType == "ACCEPT" } }?.attachment?.fileName 
+                                val budgets = extractMultipleBudgets(text)
+                                val sortedAttachments = attachments.sortedBy { it.attachment.id }
+                                val maxAcceptVotes = sortedAttachments.maxOfOrNull { a -> a.votes.count { it.voteType == "ACCEPT" } } ?: 0
+                                
+                                val mostVotedAttachment = sortedAttachments.firstOrNull { a -> a.votes.count { it.voteType == "ACCEPT" } == maxAcceptVotes }
+                                val mostVotedIndex = sortedAttachments.indexOf(mostVotedAttachment)
+                                
+                                val chosenBudget = if (mostVotedIndex in budgets.indices) budgets[mostVotedIndex] else budgets.firstOrNull()
+                                
+                                val name = chosenBudget?.name?.takeIf { it.isNotBlank() } 
+                                    ?: mostVotedAttachment?.attachment?.fileName 
                                     ?: ""
-                                val total = details.total
-                                val count = details.installments
+                                val total = chosenBudget?.total ?: 0.0
+                                val count = chosenBudget?.installments ?: 1
                                 val instValue = if (count > 0) total / count else 0.0
-                                val start = details.startDate.takeIf { it.isNotBlank() } 
+                                val start = chosenBudget?.startDate?.takeIf { it.isNotBlank() } 
                                     ?: SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
-                                val dur = details.duration
+                                val dur = chosenBudget?.duration ?: ""
+                                
                                 onCloseVoting(name, total, count, instValue, start, dur)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
@@ -1479,6 +1495,7 @@ fun ChatBubble(
     onLongClick: () -> Unit = {},
     onToggleVote: (Long, String) -> Unit,
     onCloseVoting: (String?, Double?, Int?, Double?, String?, String?) -> Unit = { _, _, _, _, _, _ -> },
+    onEditBudget: (() -> Unit)? = null,
     userRoleMap: Map<String, String> = emptyMap(),
     reads: List<OccurrenceMessageReadEntity> = emptyList(),
     modifier: Modifier = Modifier
@@ -1512,6 +1529,7 @@ fun ChatBubble(
                 onLongClick = onLongClick,
                 onToggleVote = onToggleVote,
                 onCloseVoting = onCloseVoting,
+                onEditBudget = onEditBudget,
                 onOpenImage = { fullScreenImagePath = it },
                 onOpenPdf = { path, name -> viewingPdf = Pair(path, name) },
                 userRoleMap = userRoleMap,
@@ -3029,8 +3047,19 @@ fun CameraPreviewCaptionDialog(
 }
 
 fun extractMultipleBudgets(messageText: String): List<BudgetDetails> {
-    val details = extractBudgetDetails(messageText, "")
-    return listOf(details)
+    if (!messageText.contains("--- Orçamento")) {
+        // Fallback for older messages
+        return listOf(extractBudgetDetails(messageText, ""))
+    }
+    
+    val budgets = mutableListOf<BudgetDetails>()
+    val parts = messageText.split("--- Orçamento").drop(1)
+    
+    parts.forEach { part ->
+        val details = extractBudgetDetails(part, "")
+        budgets.add(details)
+    }
+    return budgets
 }
 
 @Composable
