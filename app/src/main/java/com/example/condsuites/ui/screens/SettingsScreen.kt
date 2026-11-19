@@ -50,7 +50,9 @@ fun SettingsScreen(
     dao: AppDao,
     currentUser: UserEntity,
     scope: CoroutineScope,
-    onUserUpdated: (UserEntity) -> Unit = {}
+    onUserUpdated: (UserEntity) -> Unit = {},
+    isDarkTheme: Boolean = false,
+    onThemeChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isAdmin = remember(currentUser) {
@@ -168,6 +170,9 @@ fun SettingsScreen(
                         }
                     }
                     item {
+                        ThemeSettingsSection(isDarkTheme = isDarkTheme, onThemeChanged = onThemeChanged)
+                    }
+                    item {
                         ChangePasswordSection(dao = dao, currentUser = currentUser, scope = scope, onUserUpdated = onUserUpdated)
                     }
                     item {
@@ -184,6 +189,9 @@ fun SettingsScreen(
                             contentPadding = PaddingValues(bottom = 120.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
+                            item {
+                                ThemeSettingsSection(isDarkTheme = isDarkTheme, onThemeChanged = onThemeChanged)
+                            }
                             item {
                                 ChangePasswordSection(dao = dao, currentUser = currentUser, scope = scope, onUserUpdated = onUserUpdated)
                             }
@@ -2061,6 +2069,79 @@ fun AuditLogItemRow(
                     "${logItem.username} (${logItem.userRole})",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.Gray
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ThemeSettingsSection(
+    isDarkTheme: Boolean,
+    onThemeChanged: (Boolean) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            if (isDarkTheme) Icons.Default.DarkMode else Icons.Default.LightMode,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        "Tema do Aplicativo",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "Escolha o tema visual do aplicativo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Tema Escuro",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = if (isDarkTheme) "O tema escuro está ativado." else "O tema claro padrão está ativado.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray
+                    )
+                }
+                Switch(
+                    checked = isDarkTheme,
+                    onCheckedChange = { newValue ->
+                        onThemeChanged(newValue)
+                    }
                 )
             }
         }

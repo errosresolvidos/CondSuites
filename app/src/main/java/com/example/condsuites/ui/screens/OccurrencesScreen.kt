@@ -12,6 +12,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -28,9 +29,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -103,6 +108,7 @@ fun OccurrencesScreen(
     initialExpandedOccurrenceId: Long? = null,
     onExpandedOccurrenceConsumed: () -> Unit = {}
 ) {
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val context = LocalContext.current
     val occurrences by dao.getAllOccurrences().collectAsState(initial = emptyList())
     val users by dao.getAllUsersFlow().collectAsState(initial = emptyList())
@@ -133,14 +139,21 @@ fun OccurrencesScreen(
     var currentSessionExpandedOccurrenceId by remember { mutableStateOf<Long?>(null) }
     var targetSelectedMessage by remember { mutableStateOf<OccurrenceMessageEntity?>(selectedMessage) }
 
+    val listState = rememberLazyListState()
+
     LaunchedEffect(initialExpandedOccurrenceId, occurrences) {
-        if (initialExpandedOccurrenceId != null) {
-            expandedOccurrenceId = initialExpandedOccurrenceId
-            val targetOcc = occurrences.find { it.occurrence.id == initialExpandedOccurrenceId }
+        val targetId = initialExpandedOccurrenceId
+        if (targetId != null) {
+            expandedOccurrenceId = targetId
+            selectedStatusFilter = "Todas"
+            searchQuery = ""
+            val targetOcc = occurrences.find { it.occurrence.id == targetId }
             if (targetOcc != null) {
                 val isArchived = targetOcc.occurrence.status == "ARQUIVADA"
                 val isConselho = targetOcc.occurrence.type == "CONSELHO"
+                val isAdmin = targetOcc.occurrence.type == "ADMIN"
                 selectedTab = when {
+                    isAdmin && tabs.contains("Admin") -> tabs.indexOf("Admin")
                     isArchived && tabs.contains("Arquivadas") -> tabs.indexOf("Arquivadas")
                     isConselho && tabs.contains("Conselho") -> tabs.indexOf("Conselho")
                     else -> 0
@@ -230,6 +243,17 @@ fun OccurrencesScreen(
             if (occIndex >= 0) (occIndex + 1).toLong() else it.occurrence.id
         }
     )
+
+    LaunchedEffect(expandedOccurrenceId, filteredOccurrences) {
+        val targetId = expandedOccurrenceId
+        if (targetId != null) {
+            kotlinx.coroutines.delay(100)
+            val index = filteredOccurrences.indexOfFirst { it.occurrence.id == targetId }
+            if (index >= 0) {
+                listState.animateScrollToItem(index)
+            }
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         DisposableEffect(Unit) {
@@ -327,11 +351,18 @@ fun OccurrencesScreen(
                     filterOptions.forEach { (key, icon, tooltipText) ->
                         val isSelected = selectedStatusFilter == key
                         val tintColor = when (key) {
-                            "Urgentes" -> Color.Red
-                            "Abertas" -> Color(0xFF1976D2)
-                            "Finalizadas" -> Color(0xFF388E3C)
+                            "Urgentes" -> if (isDarkTheme) Color(0xFFF59E0B) else Color.Red
+                            "Abertas" -> if (isDarkTheme) Color(0xFF93C5FD) else Color(0xFF1976D2)
+                            "Finalizadas" -> if (isDarkTheme) Color(0xFF10B981) else Color(0xFF388E3C)
                             else -> MaterialTheme.colorScheme.primary
                         }
+                        
+                        val selContainerColor = if (key == "Urgentes") {
+                            if (isDarkTheme) Color(0xFF261E12) else Color(0xFFFFEBEE)
+                        } else {
+                            if (isDarkTheme) Color(0xFF1D4ED8) else MaterialTheme.colorScheme.primaryContainer
+                        }
+
                         FilterChip(
                             selected = isSelected,
                             onClick = { selectedStatusFilter = key },
@@ -343,8 +374,10 @@ fun OccurrencesScreen(
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = if (key == "Urgentes") Color(0xFFFFEBEE) else MaterialTheme.colorScheme.primaryContainer
-                            )
+                                selectedContainerColor = selContainerColor,
+                                containerColor = if (isDarkTheme) Color(0xFF1B202B) else Color.Transparent
+                            ),
+                            border = if (isDarkTheme && !isSelected) FilterChipDefaults.filterChipBorder(enabled = true, selected = false, borderColor = Color(0xFF2E3748)) else FilterChipDefaults.filterChipBorder(enabled = true, selected = false)
                         )
                     }
                 }
@@ -362,6 +395,7 @@ fun OccurrencesScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = listState,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 80.dp)
                     ) {
@@ -968,16 +1002,16 @@ OccurrenceSyncScheduler.scheduleSync(context)
         Row(Modifier.align(Alignment.BottomEnd).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FloatingActionButton(
                 onClick = { isSearchVisible = !isSearchVisible },
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                containerColor = if (isDarkTheme) Color(0xFF273043) else MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = if (isDarkTheme) Color(0xFFF1F5F9) else MaterialTheme.colorScheme.onSecondaryContainer
             ) {
                 Icon(Icons.Default.Search, "Buscar")
             }
             if (currentUser.role != "Porteiro") { 
                 FloatingActionButton(
                     onClick = { showAddDialog = true },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White
+                    containerColor = if (isDarkTheme) Color(0xFF38BDF8) else MaterialTheme.colorScheme.primary,
+                    contentColor = if (isDarkTheme) Color(0xFF082F49) else Color.White
                 ) {
                     Icon(Icons.Default.Add, "Adicionar Ocorrência")
                 }
@@ -1281,6 +1315,7 @@ fun OccurrencePinnedHeader(
     val isCreator = creatorUsername.isNotBlank() && creatorUsername.equals(currentUser.username, ignoreCase = true)
 
     val context = LocalContext.current
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val creationMillis = remember(occ.id, occ.date, messages.firstOrNull()?.message?.id) {
         getOccurrenceCreationMillis(occ, messages)
     }
@@ -1305,8 +1340,8 @@ fun OccurrencePinnedHeader(
 
     Surface(
         color = when {
-            isCondo -> Color(0xFFE8F4FD)
-            else -> Color(0xFFF7F7F7)
+            isCondo -> if (isDarkTheme) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f) else Color(0xFFE8F4FD)
+            else -> if (isDarkTheme) MaterialTheme.colorScheme.surfaceVariant else Color(0xFFF7F7F7)
         },
         shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
         tonalElevation = 4.dp,
@@ -1314,7 +1349,7 @@ fun OccurrencePinnedHeader(
     ) {
         Column(Modifier.padding(12.dp)) {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                color = if (isDarkTheme) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1351,7 +1386,7 @@ fun OccurrencePinnedHeader(
                                     text = occ.title,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (occ.title.endsWith("(Desarquivada)")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    color = if (occ.title.endsWith("(Desarquivada)")) MaterialTheme.colorScheme.primary else if (MaterialTheme.colorScheme.background.luminance() < 0.5f) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1373,7 +1408,7 @@ fun OccurrencePinnedHeader(
                                 Icon(
                                     imageVector = Icons.Default.NotificationImportant,
                                     contentDescription = "Urgente",
-                                    tint = Color.Red,
+                                    tint = if (isDarkTheme) Color(0xFFF59E0B) else Color.Red,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -1406,10 +1441,10 @@ fun OccurrencePinnedHeader(
                         if (!(occ.status == "ABERTA" && occ.isUrgent)) {
                             Surface(
                                 color = when (occ.status) {
-                                    "ABERTA" -> Color(0xFFE3F2FD)
-                                    "EM_ESPERA" -> Color(0xFFFFF3E0)
-                                    "FINALIZADA" -> Color(0xFFE8F5E9)
-                                    "ARQUIVADA" -> Color(0xFFECEFF1)
+                                    "ABERTA" -> if (isDarkTheme) Color(0xFF1E3A8A) else Color(0xFFE3F2FD)
+                                    "EM_ESPERA" -> if (isDarkTheme) Color(0xFF261E12) else Color(0xFFFFF3E0)
+                                    "FINALIZADA" -> if (isDarkTheme) Color(0xFF10B981) else Color(0xFFE8F5E9)
+                                    "ARQUIVADA" -> if (isDarkTheme) Color(0xFF2E3748) else Color(0xFFECEFF1)
                                     else -> Color.LightGray
                                 },
                                 shape = RoundedCornerShape(12.dp)
@@ -1420,10 +1455,10 @@ fun OccurrencePinnedHeader(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = when (occ.status) {
-                                        "ABERTA" -> Color(0xFF1976D2)
-                                        "EM_ESPERA" -> Color(0xFFF57C00)
-                                        "FINALIZADA" -> Color(0xFF388E3C)
-                                        "ARQUIVADA" -> Color(0xFF546E7A)
+                                        "ABERTA" -> if (isDarkTheme) Color(0xFF93C5FD) else Color(0xFF1976D2)
+                                        "EM_ESPERA" -> if (isDarkTheme) Color(0xFFF59E0B) else Color(0xFFF57C00)
+                                        "FINALIZADA" -> if (isDarkTheme) Color(0xFF052E16) else Color(0xFF388E3C)
+                                        "ARQUIVADA" -> if (isDarkTheme) Color(0xFF94A3B8) else Color(0xFF546E7A)
                                         else -> Color.DarkGray
                                     }
                                 )
@@ -1502,6 +1537,7 @@ fun OccurrenceCard(
     val occ = occWithMsgs.occurrence
     val messages = occWithMsgs.messages.sortedBy { it.message.id }
     val isCondo = occ.apartment == "CONDOMÍNIO"
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     val isArchived = occ.status == "ARQUIVADA"
     val isDesarquivada = occ.title.contains("Desarquivada", ignoreCase = true)
@@ -1524,6 +1560,16 @@ fun OccurrenceCard(
     val scope = rememberCoroutineScope()
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val inputInteractionSource = remember { MutableInteractionSource() }
+
+    LaunchedEffect(inputInteractionSource) {
+        inputInteractionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release) {
+                keyboardController?.show()
+            }
+        }
+    }
 
     var capturedPhotoUri by remember { mutableStateOf<Uri?>(null) }
     val photoFile = remember { File(context.cacheDir, "camera_photo_${System.currentTimeMillis()}.jpg") }
@@ -1685,31 +1731,38 @@ fun OccurrenceCard(
                                 kotlinx.coroutines.delay(100) // Aguarda a expansão
                                 try {
                                     focusRequester.requestFocus()
-                                    kotlinx.coroutines.delay(200) // Aguarda teclado aparecer
+                                    kotlinx.coroutines.delay(50)
+                                    keyboardController?.hide()
                                     bringIntoViewRequester.bringIntoView()
                                 } catch (e: Exception) {
                                     e.printStackTrace()
                                 }
                             }
+                        } else {
+                            keyboardController?.hide()
                         }
                     },
                     onLongClick = { onLongClickCard() }
                 ),
-            border = if (occ.isUrgent) BorderStroke(1.5.dp, Color.Red) else BorderStroke(1.5.dp, Color(0xFF2196F3)),
+            border = if (occ.isUrgent) {
+                if (isDarkTheme) BorderStroke(1.5.dp, Color(0xFFF59E0B)) else BorderStroke(1.5.dp, Color.Red)
+            } else {
+                if (isDarkTheme) BorderStroke(1.dp, Color(0xFF2C3545)) else BorderStroke(1.5.dp, Color(0xFF2196F3))
+            },
             elevation = CardDefaults.cardElevation(defaultElevation = if (occ.isUrgent) 5.dp else 3.dp),
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(
                 containerColor = when {
                     isSelected -> MaterialTheme.colorScheme.primaryContainer
-                    occ.isUrgent -> Color(0xFFFFF2F2)
-                    isCondo -> Color(0xFFE8F4FD)
-                    else -> Color(0xFFF7F7F7)
+                    occ.isUrgent -> if (isDarkTheme) Color(0xFF261E12) else Color(0xFFFFF2F2)
+                    isCondo -> if (isDarkTheme) Color(0xFF1B202B) else Color(0xFFE8F4FD)
+                    else -> if (isDarkTheme) Color(0xFF1B202B) else Color(0xFFF7F7F7)
                 }
             )
         ) {
         Column(Modifier.padding(16.dp)) {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                color = if (isDarkTheme) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1746,7 +1799,7 @@ fun OccurrenceCard(
                                     text = occ.title,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (occ.title.endsWith("(Desarquivada)")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    color = if (occ.title.endsWith("(Desarquivada)")) MaterialTheme.colorScheme.primary else if (MaterialTheme.colorScheme.background.luminance() < 0.5f) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1820,7 +1873,7 @@ fun OccurrenceCard(
                 if (showActionRow) {
                     Spacer(Modifier.height(6.dp))
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                        color = if (isDarkTheme) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1936,7 +1989,7 @@ fun OccurrenceCard(
                                         Icon(
                                             Icons.Default.NotificationImportant,
                                             contentDescription = if (occ.isUrgent) "Remover Urgência" else "Priorizar Chamada",
-                                            tint = if (occ.isUrgent) Color.Red else Color.Gray,
+                                            tint = if (occ.isUrgent) (if (isDarkTheme) Color(0xFFF59E0B) else Color.Red) else Color.Gray,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -1944,7 +1997,7 @@ fun OccurrenceCard(
                                     Icon(
                                         imageVector = Icons.Default.NotificationImportant,
                                         contentDescription = "Urgente",
-                                        tint = Color.Red,
+                                        tint = if (isDarkTheme) Color(0xFFF59E0B) else Color.Red,
                                         modifier = Modifier.size(16.dp).padding(end = 6.dp)
                                     )
                                 }
@@ -2123,6 +2176,7 @@ fun OccurrenceCard(
                                 value = replyText,
                                 onValueChange = { replyText = it },
                                 placeholder = { Text("Digite sua mensagem...") },
+                                interactionSource = inputInteractionSource,
                                 modifier = Modifier
                                     .weight(1f)
                                     .focusRequester(focusRequester),
@@ -2354,10 +2408,10 @@ fun OccurrenceCard(
         if (!(occ.status == "ABERTA" && occ.isUrgent)) {
             Surface(
                 color = when (occ.status) {
-                    "ABERTA" -> Color(0xFFE3F2FD)
-                    "EM_ESPERA" -> Color(0xFFFFF3E0)
-                    "FINALIZADA" -> Color(0xFFE8F5E9)
-                    "ARQUIVADA" -> Color(0xFFECEFF1)
+                    "ABERTA" -> if (isDarkTheme) Color(0xFF1E3A8A) else Color(0xFFE3F2FD)
+                    "EM_ESPERA" -> if (isDarkTheme) Color(0xFF261E12) else Color(0xFFFFF3E0)
+                    "FINALIZADA" -> if (isDarkTheme) Color(0xFF10B981) else Color(0xFFE8F5E9)
+                    "ARQUIVADA" -> if (isDarkTheme) Color(0xFF2E3748) else Color(0xFFECEFF1)
                     else -> Color.LightGray
                 },
                 shape = RoundedCornerShape(16.dp),
@@ -2369,10 +2423,10 @@ fun OccurrenceCard(
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = when (occ.status) {
-                        "ABERTA" -> Color(0xFF1976D2)
-                        "EM_ESPERA" -> Color(0xFFF57C00)
-                        "FINALIZADA" -> Color(0xFF388E3C)
-                        "ARQUIVADA" -> Color(0xFF546E7A)
+                        "ABERTA" -> if (isDarkTheme) Color(0xFF93C5FD) else Color(0xFF1976D2)
+                        "EM_ESPERA" -> if (isDarkTheme) Color(0xFFF59E0B) else Color(0xFFF57C00)
+                        "FINALIZADA" -> if (isDarkTheme) Color(0xFF052E16) else Color(0xFF388E3C)
+                        "ARQUIVADA" -> if (isDarkTheme) Color(0xFF94A3B8) else Color(0xFF546E7A)
                         else -> Color.DarkGray
                     },
                     letterSpacing = 1.sp
@@ -2382,7 +2436,7 @@ fun OccurrenceCard(
 
         if (occ.isUrgent) {
             Surface(
-                color = Color.Red,
+                color = if (isDarkTheme) Color(0xFFF59E0B) else Color.Red,
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface)
             ) {
@@ -2394,14 +2448,14 @@ fun OccurrenceCard(
                     Icon(
                         Icons.Default.NotificationImportant,
                         contentDescription = "Urgente",
-                        tint = Color.White,
+                        tint = if (isDarkTheme) Color(0xFF111827) else Color.White,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = "URGENTE",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = if (isDarkTheme) Color(0xFF111827) else Color.White,
                         letterSpacing = 1.sp
                     )
                 }

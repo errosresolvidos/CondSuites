@@ -47,7 +47,9 @@ fun AppMainLayout(
     context: Context,
     scope: CoroutineScope,
     initialOccurrenceId: Long? = null,
-    onOccurrenceConsumed: () -> Unit = {}
+    onOccurrenceConsumed: () -> Unit = {},
+    isDarkTheme: Boolean = false,
+    onThemeChanged: (Boolean) -> Unit = {}
 ) {
     val canAccessFinance = currentUser.role != "Zelador" && currentUser.role != "Porteiro"
     val canAccessMaintenance = true
@@ -377,7 +379,16 @@ fun AppMainLayout(
                     .padding(innerPadding)
             ) {
                 when (currentScreen) {
-                    Screen.Home -> HomeScreen(dao, currentUser, scope, onNavigate = { screen -> currentScreen = screen })
+                    Screen.Home -> HomeScreen(
+                        dao = dao,
+                        currentUser = currentUser,
+                        scope = scope,
+                        onNavigate = { screen -> currentScreen = screen },
+                        onNavigateToOccurrence = { occId ->
+                            targetOccurrenceId = occId
+                            currentScreen = Screen.Occurrences
+                        }
+                    )
                     Screen.Agreements -> AgreementsManagementScreen(
                         agreements = agreements,
                         delinquents = delinquents,
@@ -421,8 +432,24 @@ fun AppMainLayout(
                     Screen.ReportsOvertime -> ReportsOvertimeScreen(dao, context)
                     Screen.DelinquencyHistory -> DelinquencyHistoryScreen(dao, currentUser)
                     Screen.Finance, Screen.Accounts -> FinanceScreen(dao, currentUser)
-                    Screen.Settings -> SettingsScreen(dao = dao, currentUser = currentUser, scope = scope, onUserUpdated = onUserSwitched)
-                    else -> HomeScreen(dao, currentUser, scope, onNavigate = { screen -> currentScreen = screen })
+                    Screen.Settings -> SettingsScreen(
+                        dao = dao, 
+                        currentUser = currentUser, 
+                        scope = scope, 
+                        onUserUpdated = onUserSwitched,
+                        isDarkTheme = isDarkTheme,
+                        onThemeChanged = onThemeChanged
+                    )
+                    else -> HomeScreen(
+                        dao = dao,
+                        currentUser = currentUser,
+                        scope = scope,
+                        onNavigate = { screen -> currentScreen = screen },
+                        onNavigateToOccurrence = { occId ->
+                            targetOccurrenceId = occId
+                            currentScreen = Screen.Occurrences
+                        }
+                    )
                 }
             }
         }

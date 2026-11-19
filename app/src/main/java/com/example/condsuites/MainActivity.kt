@@ -53,10 +53,18 @@ class MainActivity : ComponentActivity() {
         notificationOccurrenceId = extractOccurrenceId(intent)
         enableEdgeToEdge()
         setContent {
-            CondSuitesTheme {
+            val context = LocalContext.current
+            var isDarkTheme by remember { mutableStateOf(UserPreferences.isDarkThemeEnabled(context)) }
+
+            CondSuitesTheme(darkTheme = isDarkTheme) {
                 CondSuitesApp(
                     occurrenceIdState = notificationOccurrenceId,
-                    onOccurrenceConsumed = { notificationOccurrenceId = null }
+                    onOccurrenceConsumed = { notificationOccurrenceId = null },
+                    isDarkTheme = isDarkTheme,
+                    onThemeChanged = { newTheme ->
+                        isDarkTheme = newTheme
+                        UserPreferences.setDarkThemeEnabled(context, newTheme)
+                    }
                 )
             }
         }
@@ -76,7 +84,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun CondSuitesApp(
     occurrenceIdState: Long? = null,
-    onOccurrenceConsumed: () -> Unit = {}
+    onOccurrenceConsumed: () -> Unit = {},
+    isDarkTheme: Boolean = false,
+    onThemeChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val db = remember { AppDatabase.getDatabase(context) }
@@ -173,7 +183,9 @@ fun CondSuitesApp(
             context = context,
             scope = scope,
             initialOccurrenceId = occurrenceIdState,
-            onOccurrenceConsumed = onOccurrenceConsumed
+            onOccurrenceConsumed = onOccurrenceConsumed,
+            isDarkTheme = isDarkTheme,
+            onThemeChanged = onThemeChanged
         )
     }
 

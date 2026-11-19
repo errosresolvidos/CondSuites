@@ -10,10 +10,29 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 
+import androidx.compose.ui.graphics.Color
+
 private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+    background = Color(0xFF12151C),
+    surface = Color(0xFF1B202B),
+    surfaceVariant = Color(0xFF1B202B),
+    onBackground = Color(0xFFF1F5F9),
+    onSurface = Color(0xFFF1F5F9),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    primary = Color(0xFF38BDF8),
+    onPrimary = Color(0xFF082F49),
+    primaryContainer = Color(0xFF182A54),
+    onPrimaryContainer = Color(0xFFF1F5F9),
+    secondary = Color(0xFF1D4ED8),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFF141821),
+    onSecondaryContainer = Color(0xFFF1F5F9),
+    error = Color(0xFFF59E0B),
+    onError = Color(0xFF111827),
+    errorContainer = Color(0xFF261E12),
+    onErrorContainer = Color(0xFF111827),
+    outline = Color(0xFF2C3545),
+    outlineVariant = Color(0xFF2E3748)
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -42,7 +61,7 @@ fun CondSuitesTheme(
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            if (darkTheme) DarkColorScheme else dynamicLightColorScheme(context)
         }
 
         darkTheme -> DarkColorScheme

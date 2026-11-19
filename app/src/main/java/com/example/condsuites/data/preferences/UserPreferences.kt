@@ -18,6 +18,17 @@ object UserPreferences {
     private const val KEY_GLOBAL_NOTIFICATIONS_ENABLED = "global_notifications_enabled"
     private const val KEY_URGENT_ALERTS_ENABLED = "urgent_alerts_enabled"
     private const val KEY_ALLOW_URGENT_ALERTS_OFF_HOURS = "allow_urgent_alerts_off_hours"
+    private const val KEY_DARK_THEME_ENABLED = "dark_theme_enabled"
+
+    fun setDarkThemeEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_DARK_THEME_ENABLED, enabled).apply()
+    }
+
+    fun isDarkThemeEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_DARK_THEME_ENABLED, false) // Default is false (current theme)
+    }
 
     fun setGlobalNotificationsEnabled(context: Context, enabled: Boolean) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

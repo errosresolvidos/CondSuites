@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -1173,7 +1174,7 @@ fun BudgetVotingCard(
                                                         else -> Icons.AutoMirrored.Filled.InsertDriveFile
                                                     }
                                                     val docColor = when {
-                                                        ext == "PDF" -> Color(0xFFD32F2F)
+                                                        ext == "PDF" -> Color(0xFF0A0A0A)
                                                         ext in listOf("XLS", "XLSX", "CSV") -> Color(0xFF2E7D32)
                                                         ext in listOf("DOC", "DOCX") -> Color(0xFF1976D2)
                                                         else -> MaterialTheme.colorScheme.primary
@@ -1536,7 +1537,8 @@ fun ChatBubble(
                 reads = reads
             )
         } else {
-            val bubbleColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else if (isFromMe) Color(0xFFDCF8C6) else Color.White
+            val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+            val bubbleColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else if (isDarkTheme) Color(0xFF141821) else if (isFromMe) Color(0xFFDCF8C6) else Color.White
             val shape = if (isFromMe) {
                 RoundedCornerShape(12.dp, 12.dp, 0.dp, 12.dp)
             } else {
@@ -1546,6 +1548,7 @@ fun ChatBubble(
             Surface(
                 color = bubbleColor,
                 shape = shape,
+                border = if (isDarkTheme) BorderStroke(1.dp, Color(0xFF2A3346)) else null,
                 shadowElevation = 1.dp,
                 modifier = Modifier.combinedClickable(
                     onClick = { },
@@ -1563,7 +1566,7 @@ fun ChatBubble(
                             authorText,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.ExtraBold,
-                            color = if (isFromMe) Color(0xFF075E54) else MaterialTheme.colorScheme.primary,
+                            color = if (isFromMe && !isDarkTheme) Color(0xFF075E54) else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         if (isConfidential || isSindicoOnly) {
@@ -1582,7 +1585,7 @@ fun ChatBubble(
                             text = text, 
                             style = MaterialTheme.typography.bodyMedium,
                             fontStyle = if (text == "Mensagem sigilosa") FontStyle.Italic else FontStyle.Normal,
-                            color = if (text == "Mensagem sigilosa") Color.Gray else Color.Unspecified
+                            color = if (text == "Mensagem sigilosa") Color.Gray else if (isDarkTheme) Color(0xFFF1F5F9) else Color.Black
                         )
                     }
                     

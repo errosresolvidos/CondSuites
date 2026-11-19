@@ -13,45 +13,58 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.condsuites.data.dao.AppDao
-import com.example.condsuites.data.model.OccurrenceEntity
-import com.example.condsuites.data.model.OccurrenceWithMessages
-import com.example.condsuites.data.model.OccurrenceMessageEntity
 import com.example.condsuites.data.model.OccurrenceAttachmentEntity
+import com.example.condsuites.data.model.OccurrenceEntity
+import com.example.condsuites.data.model.OccurrenceMessageEntity
+import com.example.condsuites.data.model.OccurrenceMessageReadEntity
+import com.example.condsuites.data.model.OccurrenceWithMessages
+import com.example.condsuites.data.model.SyncStatus
 import com.example.condsuites.data.model.UserEntity
 import com.example.condsuites.data.model.canUserSeeOccurrence
+import com.example.condsuites.data.model.generateReadEntityId
+import com.example.condsuites.data.model.getOccurrenceLastActivityMillis
 import com.example.condsuites.service.FirestoreSyncManager
-import com.example.condsuites.service.sync.OccurrenceSyncScheduler
-import com.example.condsuites.data.model.SyncStatus
 import com.example.condsuites.service.NotificationUtils.sendFcmPushNotification
+import com.example.condsuites.service.sync.OccurrenceSyncScheduler
 import com.example.condsuites.ui.components.SummaryCard
 import com.example.condsuites.ui.navigation.Screen
-import com.example.condsuites.ui.screens.RegisterOccurrenceDialog
-import com.example.condsuites.utils.copyFileToInternalStorage
+import com.example.condsuites.utils.AppErrorHandler
 import com.example.condsuites.utils.getFileName
 import com.example.condsuites.utils.uploadImageToCloudinary
-import com.example.condsuites.utils.AppErrorHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.resume
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(dao: AppDao, currentUser: UserEntity, scope: CoroutineScope, onNavigate: (Screen) -> Unit) {
+fun HomeScreen(
+    dao: AppDao,
+    currentUser: UserEntity,
+    scope: CoroutineScope,
+    onNavigate: (Screen) -> Unit,
+    onNavigateToOccurrence: (Long) -> Unit = {}
+) {
     val occurrences by dao.getAllOccurrences().collectAsState(initial = emptyList())
     var showAddOccurrenceDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+    val allOccsSortedById = remember(occurrences) { occurrences.sortedBy { it.occurrence.id } }
+
     val filteredOccurrences = occurrences.filter { 
         canUserSeeOccurrence(it.occurrence, currentUser)
     }.sortedWith(
@@ -64,9 +77,62 @@ fun HomeScreen(dao: AppDao, currentUser: UserEntity, scope: CoroutineScope, onNa
             }
         }.thenByDescending { it.occurrence.id }
     )
+
+    val recentlyUpdatedOccurrences = remember(filteredOccurrences) {
+        filteredOccurrences
+            .sortedByDescending { getOccurrenceLastActivityMillis(it.occurrence, it.messages) }
+            .take(3)
+    }
     
     val openOccurrences = filteredOccurrences.filter { it.occurrence.status == "ABERTA" }
     val finishedOccurrences = filteredOccurrences.filter { it.occurrence.status == "FINALIZADA" }
+
+    val handleSendQuickReply: (Long, String) -> Unit = { occurrenceId, text ->
+        if (text.isNotBlank()) {
+            scope.launch(Dispatchers.IO) {
+                val msgId = System.currentTimeMillis()
+                val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
+                val msg = OccurrenceMessageEntity(
+                    id = msgId,
+                    occurrenceId = occurrenceId,
+                    senderUsername = currentUser.username,
+                    text = text,
+                    date = dateStr,
+                    syncStatus = SyncStatus.PENDING_UPDATE.name
+                )
+                dao.insertOccurrenceMessageReplace(msg)
+                FirestoreSyncManager.syncOccurrenceMessage(msg)
+                OccurrenceSyncScheduler.scheduleSync(context)
+
+                val parentOcc = dao.getOccurrenceEntityById(occurrenceId)
+                if (parentOcc != null) {
+                    parentOcc.syncStatus = SyncStatus.PENDING_UPDATE.name
+                    dao.updateOccurrence(parentOcc)
+                    FirestoreSyncManager.syncOccurrence(parentOcc)
+                    OccurrenceSyncScheduler.scheduleSync(context)
+                }
+
+                val readEntity = OccurrenceMessageReadEntity(
+                    id = generateReadEntityId(msgId, currentUser.username),
+                    messageId = msgId,
+                    username = currentUser.username,
+                    timestamp = System.currentTimeMillis(),
+                    syncStatus = SyncStatus.PENDING_UPDATE.name
+                )
+                dao.insertOccurrenceMessageRead(readEntity)
+                FirestoreSyncManager.syncOccurrenceMessageRead(readEntity)
+
+                sendFcmPushNotification(
+                    context = context,
+                    dao = dao,
+                    title = "Nova mensagem em Ocorrências",
+                    body = "${currentUser.username}: $text",
+                    senderUsername = currentUser.username,
+                    occurrenceId = occurrenceId
+                )
+            }
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -126,7 +192,7 @@ fun HomeScreen(dao: AppDao, currentUser: UserEntity, scope: CoroutineScope, onNa
                     try {
                         val parsed = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).parse(tx.dueDate)
                         parsed != null && parsed.before(today)
-                    } catch (e: Exception) { false }
+                    } catch (_: Exception) { false }
                 }
                 
                 if (overdue.isNotEmpty() || dueSoon.isNotEmpty()) {
@@ -195,53 +261,27 @@ fun HomeScreen(dao: AppDao, currentUser: UserEntity, scope: CoroutineScope, onNa
                     onClick = { onNavigate(Screen.UnitsRegistry) }
                 )
             }
-        
-            if (openOccurrences.isNotEmpty()) {
-                Spacer(Modifier.height(24.dp))
-                Text("Últimas Ocorrências Abertas", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                openOccurrences.take(3).forEach { occWithMsgs ->
-                    val occ = occWithMsgs.occurrence
-                    val isCondo = occ.apartment == "CONDOMÍNIO"
-                    Card(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onNavigate(Screen.Occurrences) },
-                        border = if (occ.isUrgent) BorderStroke(1.5.dp, Color.Red) else BorderStroke(1.5.dp, Color(0xFF2196F3)),
-                        colors = CardDefaults.cardColors(
-                            containerColor = when {
-                                occ.isUrgent -> Color(0xFFFFF2F2)
-                                isCondo -> Color(0xFFE8F4FD)
-                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            }
-                        )
-                    ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                if (occ.isUrgent) Icons.Default.NotificationImportant else if (isCondo) Icons.Default.Apartment else Icons.Default.ChatBubbleOutline,
-                                null,
-                                tint = if (occ.isUrgent) Color.Red else Color(0xFF2196F3)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(occ.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
-                                    if (occ.isUrgent) {
-                                        Surface(color = Color.Red, shape = RoundedCornerShape(4.dp)) {
-                                            Text(
-                                                "URGENTE",
-                                                Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(if (isCondo) "🏢 CONDOMÍNIO • ${occ.date}" else "🚪 Unidade ${occ.apartment} • ${occ.date}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                            }
-                        }
-                    }
+
+            if (recentlyUpdatedOccurrences.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text("Mensagens recentes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                recentlyUpdatedOccurrences.forEach { occWithMsgs ->
+                    val occIndex = allOccsSortedById.indexOfFirst { it.occurrence.id == occWithMsgs.occurrence.id }
+                    val occNumber = if (occIndex >= 0) (occIndex + 1).toLong() else occWithMsgs.occurrence.id
+                    RecentUpdatedOccurrenceCard(
+                        occWithMsgs = occWithMsgs,
+                        occNumber = occNumber,
+                        currentUser = currentUser,
+                        isDarkTheme = isDarkTheme,
+                        onNavigate = onNavigate,
+                        onNavigateToOccurrence = onNavigateToOccurrence,
+                        onSendQuickReply = handleSendQuickReply
+                    )
                 }
             }
+
+            Spacer(Modifier.height(70.dp))
 
             Spacer(Modifier.height(70.dp))
         }
@@ -348,6 +388,241 @@ fun HomeScreen(dao: AppDao, currentUser: UserEntity, scope: CoroutineScope, onNa
                 showAddOccurrenceDialog = false
             }
         )
+    }
+}
+
+@Composable
+fun RecentUpdatedOccurrenceCard(
+    occWithMsgs: OccurrenceWithMessages,
+    occNumber: Long,
+    currentUser: UserEntity,
+    isDarkTheme: Boolean,
+    onNavigate: (Screen) -> Unit,
+    onNavigateToOccurrence: (Long) -> Unit = {},
+    onSendQuickReply: (occurrenceId: Long, text: String) -> Unit
+) {
+    val occ = occWithMsgs.occurrence
+    val isCondo = occ.apartment == "CONDOMÍNIO"
+    val messages = occWithMsgs.messages.sortedBy { it.message.id }
+    val lastMessage = messages.lastOrNull()?.message
+    val lastMsgDate = lastMessage?.date?.ifBlank { occ.date } ?: occ.date
+
+    var showQuickReply by remember { mutableStateOf(false) }
+    var replyText by remember { mutableStateOf("") }
+    val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+
+    val canSeeLastMsg = lastMessage?.let { msg ->
+        when {
+            msg.isSindicoOnly -> currentUser.role == "Síndico" || currentUser.role == "ADMIN" || msg.senderUsername == currentUser.username
+            msg.isCouncilOnly -> currentUser.role == "Síndico" || currentUser.role == "Conselheiro Fiscal" || currentUser.role == "ADMIN" || msg.senderUsername == currentUser.username
+            msg.isBudget -> currentUser.role == "Síndico" || currentUser.role == "Conselheiro Fiscal" || currentUser.role == "ADMIN" || currentUser.role == "Zelador" || msg.senderUsername == currentUser.username
+            else -> true
+        }
+    } ?: true
+
+    val displayLastMsgText = if (lastMessage == null) {
+        "Nenhuma mensagem registrada."
+    } else if (!canSeeLastMsg) {
+        "Mensagem sigilosa"
+    } else {
+        if (lastMessage.senderUsername.isNotBlank() && lastMessage.senderUsername != "SISTEMA") {
+            "${lastMessage.senderUsername}: ${lastMessage.text}"
+        } else {
+            lastMessage.text
+        }
+    }
+
+    val canReply = occ.status != "FINALIZADA" && occ.status != "ARQUIVADA" && currentUser.role != "Porteiro" && (currentUser.role != "Zelador" || occ.type == "GERAL")
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clickable { onNavigateToOccurrence(occ.id) },
+        border = if (occ.isUrgent) {
+            if (isDarkTheme) BorderStroke(1.5.dp, Color(0xFFF59E0B)) else BorderStroke(1.5.dp, Color.Red)
+        } else {
+            if (isDarkTheme) BorderStroke(1.dp, Color(0xFF2C3545)) else BorderStroke(1.5.dp, Color(0xFF2196F3))
+        },
+        colors = CardDefaults.cardColors(
+            containerColor = when {
+                occ.isUrgent -> if (isDarkTheme) Color(0xFF261E12) else Color(0xFFFFF2F2)
+                isCondo -> if (isDarkTheme) Color(0xFF1B202B) else Color(0xFFE8F4FD)
+                else -> if (isDarkTheme) Color(0xFF1B202B) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            }
+        )
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "Nº $occNumber",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+
+                    if (occ.isUrgent) {
+                        Surface(
+                            color = if (isDarkTheme) Color(0xFFF59E0B) else Color.Red,
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Text(
+                                "URGENTE",
+                                Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDarkTheme) Color(0xFF111827) else Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = if (occ.isUrgent) Icons.Default.NotificationImportant else if (isCondo) Icons.Default.Apartment else Icons.Default.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = if (occ.isUrgent) {
+                        if (isDarkTheme) Color(0xFFF59E0B) else Color.Red
+                    } else {
+                        if (isDarkTheme) Color(0xFF38BDF8) else Color(0xFF2196F3)
+                    },
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = occ.title,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            if (displayLastMsgText.isNotBlank()) {
+                Surface(
+                    color = if (isDarkTheme) Color(0xFF141821) else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = if (isDarkTheme) BorderStroke(1.dp, Color(0xFF2A3346)) else null,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Chat,
+                                contentDescription = null,
+                                tint = if (isDarkTheme) Color(0xFF38BDF8) else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp).padding(top = 2.dp)
+                            )
+                            Text(
+                                text = displayLastMsgText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isDarkTheme) Color(0xFFF1F5F9) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (lastMsgDate.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = lastMsgDate,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isDarkTheme) Color(0xFF94A3B8) else Color.Gray,
+                                modifier = Modifier.align(Alignment.End)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (canReply) {
+                Spacer(Modifier.height(6.dp))
+                if (showQuickReply) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = replyText,
+                            onValueChange = { replyText = it },
+                            placeholder = { Text("Resposta rápida...") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(focusRequester),
+                            maxLines = 2,
+                            shape = RoundedCornerShape(24.dp)
+                        )
+                        IconButton(
+                            onClick = {
+                                if (replyText.isNotBlank()) {
+                                    onSendQuickReply(occ.id, replyText)
+                                    replyText = ""
+                                    showQuickReply = false
+                                }
+                            },
+                            modifier = Modifier.size(40.dp),
+                            enabled = replyText.isNotBlank()
+                        ) {
+                            Icon(
+                                Icons.Default.Send,
+                                contentDescription = "Enviar resposta",
+                                tint = if (replyText.isNotBlank()) MaterialTheme.colorScheme.primary else Color.Gray
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = { showQuickReply = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Reply,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Resposta Rápida",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
