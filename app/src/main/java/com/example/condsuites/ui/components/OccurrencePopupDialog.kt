@@ -1,11 +1,16 @@
 package com.example.condsuites.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -19,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.example.condsuites.data.dao.AppDao
 import com.example.condsuites.data.model.*
@@ -104,6 +110,38 @@ fun OccurrencePopupDialog(
     var isUploading by remember { mutableStateOf(false) }
     var isCouncilOnly by remember { mutableStateOf(false) }
     var isSindicoOnly by remember { mutableStateOf(false) }
+
+    var isRecordingAudio by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val audioRecorder = remember(context) { AudioRecorderHelper(context) }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            audioRecorder.startRecording(
+                onSuccess = {
+                    isRecordingAudio = true
+                    recordingSeconds = 0
+                },
+                onError = {
+                    android.widget.Toast.makeText(context, "Erro ao iniciar gravação de áudio", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            )
+        } else {
+            android.widget.Toast.makeText(context, "Permissão de microfone negada", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(isRecordingAudio) {
+        if (isRecordingAudio) {
+            recordingSeconds = 0
+            while (isRecordingAudio) {
+                kotlinx.coroutines.delay(1000)
+                recordingSeconds++
+            }
+        }
+    }
 
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
 
@@ -262,79 +300,186 @@ fun OccurrencePopupDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = replyText,
-                                onValueChange = { replyText = it },
-                                placeholder = { Text("Responder...") },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(focusRequester),
-                                minLines = 1,
-                                maxLines = 4,
+                        if (isRecordingAudio) {
+                            Surface(
                                 shape = RoundedCornerShape(24.dp),
-                                trailingIcon = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(end = 4.dp)
-                                    ) {
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, Color.Red.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth().height(56.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .background(Color.Red, CircleShape)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        val minutes = recordingSeconds / 60
+                                        val seconds = recordingSeconds % 60
+                                        Text(
+                                            text = String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.Red
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(
+                                            text = "Gravando áudio...",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(
                                             onClick = {
-                                                try {
-                                                    cameraLauncher.launch(photoUri)
-                                                } catch (e: Exception) {
-                                                    e.printStackTrace()
+                                                audioRecorder.cancelRecording()
+                                                isRecordingAudio = false
+                                                recordingSeconds = 0
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = "Cancelar Gravação",
+                                                tint = Color.Red
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = {
+                                                val recordedFile = audioRecorder.stopRecording()
+                                                isRecordingAudio = false
+                                                recordingSeconds = 0
+                                                if (recordedFile != null && recordedFile.exists()) {
+                                                    val audioUri = Uri.fromFile(recordedFile)
+                                                    sendPopupReply(
+                                                        "", isCouncilOnly, isSindicoOnly, listOf(audioUri),
+                                                        occ, currentUser, dao, context, scope,
+                                                        onClear = {
+                                                            replyText = ""
+                                                            selectedUris.clear()
+                                                        }
+                                                    )
+                                                } else {
+                                                    android.widget.Toast.makeText(context, "Gravação muito curta ou vazia", android.widget.Toast.LENGTH_SHORT).show()
                                                 }
                                             },
                                             modifier = Modifier.size(36.dp)
                                         ) {
-                                            Icon(Icons.Default.CameraAlt, contentDescription = "Tirar Foto", tint = MaterialTheme.colorScheme.primary)
-                                        }
-                                        IconButton(
-                                            onClick = { fileLauncher.launch("*/*") },
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Icon(Icons.Default.AttachFile, contentDescription = "Anexar arquivo", tint = MaterialTheme.colorScheme.primary)
+                                            Icon(
+                                                Icons.Default.Send,
+                                                contentDescription = "Enviar Áudio",
+                                                tint = Color(0xFF25D366)
+                                            )
                                         }
                                     }
                                 }
-                            )
-
-                            IconButton(
-                                onClick = {
-                                    if (replyText.isNotBlank() || selectedUris.isNotEmpty()) {
-                                        val hasMedia = selectedUris.any {
-                                            val fName = getFileName(context, it)
-                                            isImageFile(fName, it.toString()) || isPdfFile(fName, it.toString())
-                                        }
-                                        if (hasMedia) {
-                                            isUploading = true
-                                        }
-                                        val urisToSend = selectedUris.toList()
-                                        sendPopupReply(
-                                            replyText, isCouncilOnly, isSindicoOnly, urisToSend,
-                                            occ, currentUser, dao, context, scope,
-                                            onClear = {
-                                                replyText = ""
-                                                selectedUris.clear()
-                                            }
-                                        )
-                                        if (hasMedia) {
-                                            scope.launch {
-                                                kotlinx.coroutines.delay(2500)
-                                                isUploading = false
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = replyText,
+                                    onValueChange = { replyText = it },
+                                    placeholder = { Text("Responder...") },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(focusRequester),
+                                    minLines = 1,
+                                    maxLines = 4,
+                                    shape = RoundedCornerShape(24.dp),
+                                    trailingIcon = {
+                                        if (replyText.isBlank()) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(end = 4.dp)
+                                            ) {
+                                                IconButton(
+                                                    onClick = {
+                                                        try {
+                                                            cameraLauncher.launch(photoUri)
+                                                        } catch (e: Exception) {
+                                                            e.printStackTrace()
+                                                        }
+                                                    },
+                                                    modifier = Modifier.size(36.dp)
+                                                ) {
+                                                    Icon(Icons.Default.CameraAlt, contentDescription = "Tirar Foto", tint = MaterialTheme.colorScheme.primary)
+                                                }
+                                                IconButton(
+                                                    onClick = { fileLauncher.launch("*/*") },
+                                                    modifier = Modifier.size(36.dp)
+                                                ) {
+                                                    Icon(Icons.Default.AttachFile, contentDescription = "Anexar arquivo", tint = MaterialTheme.colorScheme.primary)
+                                                }
                                             }
                                         }
                                     }
-                                },
-                                modifier = Modifier.size(40.dp),
-                                enabled = !isUploading && (replyText.isNotBlank() || selectedUris.isNotEmpty())
-                            ) {
-                                Icon(Icons.Default.Send, contentDescription = "Enviar", tint = if (replyText.isNotBlank() || selectedUris.isNotEmpty()) MaterialTheme.colorScheme.primary else Color.Gray)
+                                )
+
+                                val isTypingOrHasAttachments = replyText.isNotBlank() || selectedUris.isNotEmpty()
+
+                                IconButton(
+                                    onClick = {
+                                        if (isTypingOrHasAttachments) {
+                                            val hasMedia = selectedUris.any {
+                                                val fName = getFileName(context, it)
+                                                isImageFile(fName, it.toString()) || isPdfFile(fName, it.toString())
+                                            }
+                                            if (hasMedia) {
+                                                isUploading = true
+                                            }
+                                            val urisToSend = selectedUris.toList()
+                                            sendPopupReply(
+                                                replyText, isCouncilOnly, isSindicoOnly, urisToSend,
+                                                occ, currentUser, dao, context, scope,
+                                                onClear = {
+                                                    replyText = ""
+                                                    selectedUris.clear()
+                                                }
+                                            )
+                                            if (hasMedia) {
+                                                scope.launch {
+                                                    kotlinx.coroutines.delay(2500)
+                                                    isUploading = false
+                                                }
+                                            }
+                                        } else {
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                                audioRecorder.startRecording(
+                                                    onSuccess = {
+                                                        isRecordingAudio = true
+                                                        recordingSeconds = 0
+                                                    },
+                                                    onError = {
+                                                        android.widget.Toast.makeText(context, "Erro ao iniciar gravação de áudio", android.widget.Toast.LENGTH_SHORT).show()
+                                                    }
+                                                )
+                                            } else {
+                                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.size(40.dp),
+                                    enabled = !isUploading
+                                ) {
+                                    Icon(
+                                        imageVector = if (isTypingOrHasAttachments) Icons.Default.Send else Icons.Default.Mic,
+                                        contentDescription = if (isTypingOrHasAttachments) "Enviar" else "Gravar Áudio",
+                                        tint = if (isTypingOrHasAttachments) MaterialTheme.colorScheme.primary else Color(0xFF075E54)
+                                    )
+                                }
                             }
                         }
 

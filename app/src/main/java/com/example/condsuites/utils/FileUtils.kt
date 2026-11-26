@@ -80,9 +80,33 @@ fun isVideoFile(fileName: String, filePath: String = ""): Boolean {
            (cleanPath.contains("cloudinary.com") && cleanPath.contains("/video/"))
 }
 
+fun isAudioFile(fileName: String, filePath: String = ""): Boolean {
+    val cleanName = fileName.lowercase()
+    val cleanPath = filePath.substringBefore('?').lowercase()
+    val nameExt = cleanName.substringAfterLast('.', "")
+    val pathExt = cleanPath.substringAfterLast('.', "")
+    val audioExts = listOf("mp3", "wav", "ogg", "m4a", "aac", "3gp", "amr", "opus", "flac", "wma")
+
+    return nameExt in audioExts ||
+           pathExt in audioExts ||
+           cleanName.contains("audio") ||
+           cleanName.contains("voice") ||
+           cleanName.contains("gravacao") ||
+           cleanName.contains("gravação") ||
+           cleanPath.startsWith("data:audio/") ||
+           cleanPath.contains("/audio/") ||
+           cleanPath.contains("/audios/") ||
+           cleanPath.contains("audio%3a") ||
+           cleanPath.contains("audio:") ||
+           cleanPath.contains("content://media/external/audio") ||
+           (cleanPath.startsWith("content://") && (cleanPath.contains("audio") || cleanPath.contains("sound") || cleanPath.contains("voice"))) ||
+           (cleanPath.contains("firebasestorage") && (cleanPath.contains("audio") || cleanPath.contains("voice")))
+}
+
 fun isImageFile(fileName: String, filePath: String = ""): Boolean {
     if (isPdfFile(fileName, filePath)) return false
     if (isVideoFile(fileName, filePath)) return false
+    if (isAudioFile(fileName, filePath)) return false
     val cleanName = fileName.lowercase()
     val cleanPath = filePath.substringBefore('?').lowercase()
     val nameExt = cleanName.substringAfterLast('.', "")
@@ -116,7 +140,7 @@ fun isWordFile(fileName: String): Boolean {
 }
 
 fun isDocumentFile(fileName: String, filePath: String = ""): Boolean {
-    return !isImageFile(fileName) && !isVideoFile(fileName, filePath)
+    return !isImageFile(fileName) && !isVideoFile(fileName, filePath) && !isAudioFile(fileName, filePath)
 }
 
 fun formatMessagePreview(
@@ -129,6 +153,7 @@ fun formatMessagePreview(
     if (cleanText.isBlank() && attachmentFileNamesAndPaths.isNotEmpty()) {
         val (fName, fPath) = attachmentFileNamesAndPaths.first()
         return when {
+            isAudioFile(fName, fPath) -> "Áudio enviado"
             isVideoFile(fName, fPath) -> "Vídeo enviado"
             isImageFile(fName, fPath) -> "Imagem enviada"
             else -> "Arquivo enviado"
@@ -149,6 +174,7 @@ fun formatMessagePreview(
         }
 
         val label = when {
+            isAudioFile("", url) -> "Áudio enviado"
             isVideoFile("", url) -> "Vídeo enviado"
             isImageFile("", url) -> "Imagem enviada"
             else -> "Arquivo enviado"

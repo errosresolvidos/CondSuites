@@ -81,6 +81,7 @@ import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import com.example.condsuites.utils.executeCloudinaryDownloadToBytes
+import com.example.condsuites.utils.isAudioFile
 import com.example.condsuites.utils.isImageFile
 import com.example.condsuites.utils.isPdfFile
 import com.example.condsuites.utils.isVideoFile
@@ -1644,6 +1645,196 @@ fun extractMediaUrls(text: String): List<String> {
 fun extractCloudinaryUrls(text: String): List<String> = extractMediaUrls(text)
 
 @Composable
+fun AudioPlayerCard(
+    url: String,
+    fileNameHint: String = "",
+    isFromMe: Boolean,
+    primaryTextColor: Color,
+    cardBg: Color
+) {
+    val context = LocalContext.current
+    var isPlaying by remember { mutableStateOf(false) }
+    var currentPositionMs by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var durationMs by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var mediaPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var isError by remember { mutableStateOf(false) }
+
+    val formattedCurrentTime = remember(currentPositionMs) {
+        val totalSec = currentPositionMs / 1000
+        val min = totalSec / 60
+        val sec = totalSec % 60
+        String.format(java.util.Locale.getDefault(), "%d:%02d", min, sec)
+    }
+
+    val formattedDuration = remember(durationMs) {
+        val totalSec = durationMs / 1000
+        val min = totalSec / 60
+        val sec = totalSec % 60
+        String.format(java.util.Locale.getDefault(), "%d:%02d", min, sec)
+    }
+
+    androidx.compose.runtime.DisposableEffect(url) {
+        onDispose {
+            try {
+                mediaPlayer?.stop()
+                mediaPlayer?.release()
+            } catch (_: Exception) {}
+            mediaPlayer = null
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(isPlaying) {
+        while (isPlaying) {
+            mediaPlayer?.let { mp ->
+                try {
+                    if (mp.isPlaying) {
+                        currentPositionMs = mp.currentPosition
+                        durationMs = mp.duration
+                    }
+                } catch (_: Exception) {}
+            }
+            kotlinx.coroutines.delay(200)
+        }
+    }
+
+    val togglePlayPause = {
+        if (isError) {
+            Toast.makeText(context, "Erro ao carregar áudio", Toast.LENGTH_SHORT).show()
+        } else if (mediaPlayer == null) {
+            try {
+                val mp = android.media.MediaPlayer().apply {
+                    setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .build()
+                    )
+                    val cleanPath = sanitizeLocalPath(url)
+                    val file = File(cleanPath)
+                    if (file.exists()) {
+                        setDataSource(file.absolutePath)
+                    } else {
+                        setDataSource(context, Uri.parse(url))
+                    }
+                    setOnPreparedListener { player ->
+                        durationMs = player.duration
+                        player.start()
+                        isPlaying = true
+                    }
+                    setOnCompletionListener {
+                        isPlaying = false
+                        currentPositionMs = 0
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        isError = true
+                        isPlaying = false
+                        Toast.makeText(context, "Falha ao reproduzir áudio", Toast.LENGTH_SHORT).show()
+                        true
+                    }
+                    prepareAsync()
+                }
+                mediaPlayer = mp
+            } catch (e: Exception) {
+                e.printStackTrace()
+                isError = true
+                Toast.makeText(context, "Erro ao abrir áudio", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            mediaPlayer?.let { mp ->
+                try {
+                    if (mp.isPlaying) {
+                        mp.pause()
+                        isPlaying = false
+                    } else {
+                        mp.start()
+                        isPlaying = true
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
+    }
+
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentGreen = Color(0xFF25D366)
+
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.5.dp, if (isDarkTheme) Color(0xFF374359) else Color.LightGray.copy(alpha = 0.5f)),
+        modifier = Modifier
+            .width(260.dp)
+            .padding(vertical = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = { togglePlayPause() },
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(if (isFromMe) Color(0xFF075E54) else accentGreen, CircleShape)
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pausar Áudio" else "Reproduzir Áudio",
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            Spacer(Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                val progress = if (durationMs > 0) (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = if (isFromMe) Color(0xFF075E54) else accentGreen,
+                    trackColor = primaryTextColor.copy(alpha = 0.2f)
+                )
+
+                Spacer(Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isPlaying || currentPositionMs > 0) formattedCurrentTime else (if (durationMs > 0) formattedDuration else "Áudio"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = primaryTextColor.copy(alpha = 0.8f)
+                    )
+                    Text(
+                        text = "Mensagem de voz",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        fontStyle = FontStyle.Italic,
+                        color = primaryTextColor.copy(alpha = 0.6f)
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(8.dp))
+
+            Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = null,
+                tint = if (isFromMe) Color(0xFF075E54) else accentGreen,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
 fun CloudinaryMediaCard(
     url: String,
     fileNameHint: String = "",
@@ -1668,19 +1859,31 @@ fun CloudinaryMediaCard(
         }
     }
 
-    val isImg = isImageFile(fileName, url)
-    val isPdf = isPdfFile(fileName, url)
-    val isVid = isVideoFile(fileName, url)
-    val ext = fileName.substringAfterLast('.', "").uppercase()
-
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val cardBg = if (isDarkTheme) {
         if (isFromMe) Color(0xFF1E3A29) else Color(0xFF262D3D)
     } else {
         if (isFromMe) Color(0xFFBBE5A3) else Color(0xFFE8E8E8)
     }
-    val cardBorder = if (isDarkTheme) Color(0xFF374359) else Color.LightGray.copy(alpha = 0.5f)
     val primaryTextColor = if (isDarkTheme) Color(0xFFE1E7EF) else if (isFromMe) Color(0xFF075E54) else MaterialTheme.colorScheme.onSurface
+
+    val isAud = isAudioFile(fileName, url)
+    if (isAud) {
+        AudioPlayerCard(
+            url = url,
+            fileNameHint = fileName,
+            isFromMe = isFromMe,
+            primaryTextColor = primaryTextColor,
+            cardBg = cardBg
+        )
+        return
+    }
+
+    val isImg = isImageFile(fileName, url)
+    val isPdf = isPdfFile(fileName, url)
+    val isVid = isVideoFile(fileName, url)
+    val ext = fileName.substringAfterLast('.', "").uppercase()
+    val cardBorder = if (isDarkTheme) Color(0xFF374359) else Color.LightGray.copy(alpha = 0.5f)
 
     Surface(
         color = cardBg,
@@ -3391,6 +3594,7 @@ fun SelectedAttachmentsPreview(
         ) {
             items(items = selectedUris, key = { uri -> uri.toString() }) { uri ->
                 val fileName = getFileName(context, uri)
+                val isAud = isAudioFile(fileName, uri.toString())
                 val isImg = isImageFile(fileName, uri.toString())
                 val isPdf = isPdfFile(fileName, uri.toString())
                 val isVid = isVideoFile(fileName, uri.toString())
@@ -3429,7 +3633,32 @@ fun SelectedAttachmentsPreview(
                                     .background(Color.Black.copy(alpha = 0.05f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (isImg) {
+                                if (isAud) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Mic,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(32.dp),
+                                            tint = Color(0xFF25D366)
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = Color(0xFF25D366).copy(alpha = 0.2f)
+                                        ) {
+                                            Text(
+                                                text = "ÁUDIO",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF075E54),
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                } else if (isImg) {
                                     val imageModel = remember(uri) {
                                         getImageModel(uri.toString())
                                     }
