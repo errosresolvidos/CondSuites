@@ -108,7 +108,7 @@ fun AppMainLayout(
         }
     }
 
-    val occurrencesWithMessages by dao.getAllOccurrences().collectAsState(initial = emptyList())
+    val occurrencesWithMessages by dao.getAllOccurrencesSummary().collectAsState(initial = emptyList())
     val agreements by dao.getActiveAgreements().collectAsState(initial = emptyList())
     val delinquents by dao.getDelinquents().collectAsState(initial = emptyList())
     val lawsuits by dao.getLawsuitsWithProgress().collectAsState(initial = emptyList())

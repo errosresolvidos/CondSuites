@@ -2,12 +2,12 @@ package com.example.condsuites.ui.components
 
 import com.example.condsuites.data.model.OccurrenceMessageReadEntity
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import com.example.condsuites.utils.AppErrorHandler
-import android.os.Build
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -15,6 +15,8 @@ import android.widget.VideoView
 import kotlinx.coroutines.*
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -31,6 +33,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -45,12 +50,19 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -58,7 +70,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.condsuites.data.model.AttachmentWithVotes
 import com.example.condsuites.data.model.UserEntity
@@ -88,6 +99,30 @@ import java.util.Locale
 import java.util.TimeZone
 
 
+
+fun getImageModel(filePath: String): Any {
+    val cleanPath = if (filePath.contains("/raw/upload/")) {
+        filePath.replace("/raw/upload/", "/image/upload/")
+    } else filePath
+
+    return when {
+        cleanPath.startsWith("data:") -> {
+            try {
+                val pure = if (cleanPath.contains(",")) cleanPath.substringAfter(",") else cleanPath
+                val bytes = android.util.Base64.decode(pure, android.util.Base64.DEFAULT)
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: cleanPath
+            } catch (e: Exception) {
+                cleanPath
+            }
+        }
+        cleanPath.startsWith("http://") || cleanPath.startsWith("https://") -> cleanPath
+        cleanPath.startsWith("content://") -> Uri.parse(cleanPath)
+        else -> {
+            val file = File(sanitizeLocalPath(cleanPath))
+            if (file.exists()) file else Uri.parse(cleanPath)
+        }
+    }
+}
 
 @Composable
 fun StorageSourceBadge(
@@ -155,7 +190,7 @@ fun VideoThumbnailImage(
     } else null
 
     LaunchedEffect(filePath) {
-        if (bitmap == null && !isCloudinaryVideo) {
+        if (bitmap == null && posterUrl == null) {
             withContext(Dispatchers.IO) {
                 var retriever: MediaMetadataRetriever? = null
                 try {
@@ -172,18 +207,36 @@ fun VideoThumbnailImage(
                             retriever.setDataSource(filePath, HashMap<String, String>())
                         }
                         filePath.startsWith("content://") -> {
-                            retriever.setDataSource(context, Uri.parse(filePath))
+                            try {
+                                retriever.setDataSource(context, Uri.parse(filePath))
+                            } catch (_: Exception) {
+                                val pfd = context.contentResolver.openFileDescriptor(Uri.parse(filePath), "r")
+                                if (pfd != null) {
+                                    retriever.setDataSource(pfd.fileDescriptor)
+                                    pfd.close()
+                                }
+                            }
                         }
                         else -> {
                             val cleanPath = sanitizeLocalPath(filePath)
                             val file = File(cleanPath)
                             if (file.exists()) {
                                 retriever.setDataSource(file.absolutePath)
+                            } else {
+                                retriever.setDataSource(filePath)
                             }
                         }
                     }
-                    val frame = retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?: retriever.frameAtTime
+                    val frame = try {
+                        retriever.getFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } catch (_: Exception) { null }
+                    ?: try {
+                        retriever.frameAtTime
+                    } catch (_: Exception) { null }
+                    ?: try {
+                        retriever.getFrameAtTime(0)
+                    } catch (_: Exception) { null }
+
                     bitmap = frame
                 } catch (e: Exception) {
                     e.printStackTrace()
@@ -301,13 +354,13 @@ fun FullScreenVideoDialog(
                                     tempFile.writeBytes(bytes)
                                     setVideoPath(tempFile.absolutePath)
                                 } else if (videoPath.startsWith("http://") || videoPath.startsWith("https://") || videoPath.startsWith("content://")) {
-                                    setVideoURI(Uri.parse(videoPath))
+                                    setVideoURI(videoPath.toUri())
                                 } else {
                                     val file = File(videoPath)
                                     if (file.exists()) {
                                         setVideoPath(file.absolutePath)
                                     } else {
-                                        setVideoURI(Uri.parse(videoPath))
+                                        setVideoURI(videoPath.toUri())
                                     }
                                 }
                                 setOnPreparedListener { mp ->
@@ -331,8 +384,7 @@ fun FullScreenVideoDialog(
                         }
                     },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
+                        .fillMaxSize()
                         .clickable {
                             videoViewRef?.let { vv ->
                                 try {
@@ -396,7 +448,7 @@ fun FullScreenVideoDialog(
                     onDismiss()
                 }) {
                     Icon(
-                        imageVector = Icons.Default.OpenInNew,
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                         contentDescription = "Abrir em aplicativo externo",
                         tint = Color.White
                     )
@@ -442,7 +494,7 @@ fun ProfessionalBudgetBadgeIcon(
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = Icons.Default.ReceiptLong,
+                imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                 contentDescription = "Orçamento",
                 tint = iconColor,
                 modifier = Modifier.size(size * 0.58f)
@@ -468,7 +520,7 @@ fun ProfessionalBudgetActionButton(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Default.ReceiptLong,
+                imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                 contentDescription = "Orçamento",
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(16.dp)
@@ -484,6 +536,7 @@ fun ProfessionalBudgetActionButton(
     }
 }
 
+@Suppress("unused")
 @Composable
 fun BudgetOptionChoiceDialog(
     onDismiss: () -> Unit,
@@ -535,6 +588,7 @@ fun BudgetOptionChoiceDialog(
     )
 }
 
+@Suppress("unused")
 @Composable
 fun BudgetReplyDialog(
     onDismiss: () -> Unit,
@@ -595,28 +649,11 @@ fun BudgetReplyDialog(
                     Text("Anexar Orçamentos")
                 }
                 
-                if (selectedUris.isNotEmpty()) {
-                    Column(Modifier.fillMaxWidth().heightIn(max = 120.dp).verticalScroll(rememberScrollState())) {
-                        selectedUris.forEach { uri ->
-                            val fName = getFileName(context, uri)
-                            val isImg = isImageFile(fName, uri.toString())
-                            val isPdf = isPdfFile(fName, uri.toString())
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
-                                Icon(
-                                    if (isImg) Icons.Default.Image else if (isPdf) Icons.Default.PictureAsPdf else Icons.AutoMirrored.Filled.InsertDriveFile,
-                                    null,
-                                    Modifier.size(16.dp),
-                                    tint = if (isImg || isPdf) MaterialTheme.colorScheme.primary else Color.Gray
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(fName, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                IconButton(onClick = { selectedUris.removeIf { it == uri } }, modifier = Modifier.size(24.dp), enabled = !isUploading) {
-                                    Icon(Icons.Default.Close, null, Modifier.size(14.dp), tint = Color.Red)
-                                }
-                            }
-                        }
-                    }
-                }
+                SelectedAttachmentsPreview(
+                    selectedUris = selectedUris,
+                    onRemoveUri = { uri -> selectedUris.remove(uri) },
+                    isUploading = isUploading
+                )
 
                 if (isUploading) {
                     Spacer(Modifier.height(4.dp))
@@ -719,7 +756,7 @@ fun DownloadProgressDialog(
     onDismiss: () -> Unit = {}
 ) {
     AlertDialog(
-        onDismissRequest = {},
+        onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -768,6 +805,9 @@ fun BudgetVotingCard(
     date: String,
     isFromMe: Boolean,
     currentUser: UserEntity,
+    onToggleVote: (Long, String) -> Unit,
+    onOpenImage: (String) -> Unit,
+    modifier: Modifier = Modifier,
     role: String = "",
     isConfidential: Boolean = false,
     isSindicoOnly: Boolean = false,
@@ -777,14 +817,11 @@ fun BudgetVotingCard(
     attachments: List<AttachmentWithVotes> = emptyList(),
     isSelected: Boolean = false,
     onLongClick: () -> Unit = {},
-    onToggleVote: (Long, String) -> Unit,
     onCloseVoting: (String?, Double?, Int?, Double?, String?, String?) -> Unit = { _, _, _, _, _, _ -> },
     onEditBudget: (() -> Unit)? = null,
-    onOpenImage: (String) -> Unit,
     onOpenPdf: (String, String) -> Unit = { _, _ -> },
     userRoleMap: Map<String, String> = emptyMap(),
-    reads: List<OccurrenceMessageReadEntity> = emptyList(),
-    modifier: Modifier = Modifier
+    reads: List<OccurrenceMessageReadEntity> = emptyList()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -804,7 +841,7 @@ fun BudgetVotingCard(
     }
     val councilAcceptCount = councilAcceptVoters.size
     val totalCouncil = userRoleMap.values.count { it == "Conselheiro Fiscal" }
-    val canSindicoAuthorize = councilAcceptCount >= 2 || (totalCouncil > 0 && councilAcceptCount >= totalCouncil)
+    val canSindicoAuthorize = councilAcceptCount >= 2 || (totalCouncil in 1..councilAcceptCount)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -895,7 +932,7 @@ fun BudgetVotingCard(
                                                     Text("Ainda não visualizada por outros usuários.", style = MaterialTheme.typography.bodyMedium)
                                                 } else {
                                                     reads.forEach { read ->
-                                                        val timeStr = java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(read.timestamp))
+                                                        val timeStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(read.timestamp))
                                                         Text("• ${read.username} às $timeStr", style = MaterialTheme.typography.bodyMedium)
                                                     }
                                                 }
@@ -913,10 +950,11 @@ fun BudgetVotingCard(
                     }
                     if (text.isNotEmpty() && text != "Mensagem sigilosa") {
                         Spacer(Modifier.height(8.dp))
-                        Text(
+                        ClickableUrlText(
                             text = text,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            linkColor = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -1109,10 +1147,10 @@ fun BudgetVotingCard(
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
-                                            color = when {
-                                                ext == "PDF" -> Color(0xFFFFF0F0)
-                                                ext in listOf("XLS", "XLSX", "CSV") -> Color(0xFFF0FFF4)
-                                                ext in listOf("DOC", "DOCX") -> Color(0xFFF0F7FF)
+                                            color = when (ext) {
+                                                "PDF" -> Color(0xFFFFF0F0)
+                                                "XLS", "XLSX", "CSV" -> Color(0xFFF0FFF4)
+                                                "DOC", "DOCX" -> Color(0xFFF0F7FF)
                                                 else -> MaterialTheme.colorScheme.surface
                                             },
                                             border = BorderStroke(0.5.dp, Color.LightGray),
@@ -1122,7 +1160,7 @@ fun BudgetVotingCard(
                                                     if (isImg) {
                                                         val imageAttachments = attachments.filter { isImageFile(it.attachment.fileName, it.attachment.filePath) }
                                                         val joinedPaths = imageAttachments.joinToString("|") { it.attachment.filePath }
-                                                        onOpenImage(if (joinedPaths.isNotEmpty()) joinedPaths else att.filePath)
+                                                        onOpenImage(joinedPaths.ifEmpty { att.filePath })
                                                     }
                                                     else if (isPdf) onOpenPdf(att.filePath, att.fileName)
                                                     else if (isVid) fullScreenVideoPath = att.filePath
@@ -1132,20 +1170,7 @@ fun BudgetVotingCard(
                                             Box(contentAlignment = Alignment.Center) {
                                                 if (isImg) {
                                                     val imageModel = remember(att.filePath) {
-                                                        when {
-                                                            att.filePath.startsWith("data:") -> {
-                                                                try {
-                                                                    val pure = if (att.filePath.contains(",")) att.filePath.substringAfter(",") else att.filePath
-                                                                    val bytes = android.util.Base64.decode(pure, android.util.Base64.DEFAULT)
-                                                                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                                                } catch (e: Exception) { 
-                                                                    e.printStackTrace()
-                                                                    att.filePath 
-                                                                }
-                                                            }
-                                                            att.filePath.startsWith("http") -> att.filePath
-                                                            else -> File(att.filePath)
-                                                        }
+                                                        getImageModel(att.filePath)
                                                     }
                                                     AsyncImage(
                                                         model = imageModel,
@@ -1167,16 +1192,16 @@ fun BudgetVotingCard(
                                                         contentScale = ContentScale.Crop
                                                     )
                                                 } else {
-                                                    val docIcon = when {
-                                                        ext == "PDF" -> Icons.Default.PictureAsPdf
-                                                        ext in listOf("XLS", "XLSX", "CSV") -> Icons.Default.TableChart
-                                                        ext in listOf("DOC", "DOCX") -> Icons.Default.Description
+                                                    val docIcon = when (ext) {
+                                                        "PDF" -> Icons.Default.PictureAsPdf
+                                                        "XLS", "XLSX", "CSV" -> Icons.Default.TableChart
+                                                        "DOC", "DOCX" -> Icons.Default.Description
                                                         else -> Icons.AutoMirrored.Filled.InsertDriveFile
                                                     }
-                                                    val docColor = when {
-                                                        ext == "PDF" -> Color(0xFF0A0A0A)
-                                                        ext in listOf("XLS", "XLSX", "CSV") -> Color(0xFF2E7D32)
-                                                        ext in listOf("DOC", "DOCX") -> Color(0xFF1976D2)
+                                                    val docColor = when (ext) {
+                                                        "PDF" -> Color(0xFF0A0A0A)
+                                                        "XLS", "XLSX", "CSV" -> Color(0xFF2E7D32)
+                                                        "DOC", "DOCX" -> Color(0xFF1976D2)
                                                         else -> MaterialTheme.colorScheme.primary
                                                     }
                                                     Icon(
@@ -1476,6 +1501,385 @@ fun BudgetVotingCard(
     }
 }
 
+@Composable
+fun ClickableUrlText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = Color.Unspecified,
+    fontStyle: FontStyle? = null,
+    fontWeight: FontWeight? = null,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+    linkColor: Color = Color(0xFF1E88E5)
+) {
+    val urlRegex = remember { Regex("""(?i)\b(?:https?://|www\.)[^\s<>"'\(\)]+""") }
+    val matches = remember(text) { urlRegex.findAll(text).toList() }
+
+    if (matches.isEmpty() || text == "Mensagem sigilosa") {
+        Text(
+            text = text,
+            modifier = modifier,
+            style = style,
+            color = color,
+            fontStyle = fontStyle,
+            fontWeight = fontWeight,
+            maxLines = maxLines,
+            overflow = overflow
+        )
+    } else {
+        val context = LocalContext.current
+        val uriHandler = LocalUriHandler.current
+
+        val annotatedString = remember(text, color, linkColor) {
+            buildAnnotatedString {
+                var lastIndex = 0
+                for (match in matches) {
+                    val rawUrl = match.value
+                    val matchStart = match.range.first
+                    val matchEnd = match.range.last + 1
+
+                    if (matchStart > lastIndex) {
+                        append(text.substring(lastIndex, matchStart))
+                    }
+
+                    var cleanedUrl = rawUrl
+                    var trailingPunctuation = ""
+                    val punctuationSet = setOf('.', ',', ';', '!', '?', ')', ']', '}')
+                    while (cleanedUrl.isNotEmpty() && cleanedUrl.last() in punctuationSet) {
+                        trailingPunctuation = cleanedUrl.last() + trailingPunctuation
+                        cleanedUrl = cleanedUrl.dropLast(1)
+                    }
+
+                    val fullUrl = if (!cleanedUrl.startsWith("http://", ignoreCase = true) && 
+                                      !cleanedUrl.startsWith("https://", ignoreCase = true)) {
+                        "https://$cleanedUrl"
+                    } else {
+                        cleanedUrl
+                    }
+
+                    if (cleanedUrl.isNotEmpty()) {
+                        val linkStyle = TextLinkStyles(
+                            style = SpanStyle(
+                                color = linkColor,
+                                textDecoration = TextDecoration.Underline,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                        
+                        val linkAnnotation = LinkAnnotation.Url(
+                            url = fullUrl,
+                            styles = linkStyle,
+                            linkInteractionListener = { annotation ->
+                                val urlToOpen = (annotation as? LinkAnnotation.Url)?.url ?: fullUrl
+                                try {
+                                    uriHandler.openUri(urlToOpen)
+                                } catch (e: Exception) {
+                                    try {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlToOpen)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(intent)
+                                    } catch (e2: Exception) {
+                                        e2.printStackTrace()
+                                    }
+                                }
+                            }
+                        )
+
+                        val startPos = length
+                        append(cleanedUrl)
+                        val endPos = length
+                        addLink(linkAnnotation, startPos, endPos)
+                    }
+
+                    if (trailingPunctuation.isNotEmpty()) {
+                        append(trailingPunctuation)
+                    }
+
+                    lastIndex = matchEnd
+                }
+
+                if (lastIndex < text.length) {
+                    append(text.substring(lastIndex))
+                }
+            }
+        }
+
+        Text(
+            text = annotatedString,
+            modifier = modifier,
+            style = style,
+            color = color,
+            fontStyle = fontStyle,
+            fontWeight = fontWeight,
+            maxLines = maxLines,
+            overflow = overflow
+        )
+    }
+}
+
+fun extractMediaUrls(text: String): List<String> {
+    if (text.isBlank() || text == "Mensagem sigilosa") return emptyList()
+    val regex = Regex("""(?i)(https?://[^\s<>"'\(\)]+|(?:content|file)://[^\s<>"'\(\)]+|data:(?:image|video)/[^\s<>"'\(\)]+)""")
+    return regex.findAll(text).map { match ->
+        var url = match.value
+        val punctuationSet = setOf('.', ',', ';', '!', '?', ')', ']', '}')
+        while (url.isNotEmpty() && url.last() in punctuationSet) {
+            url = url.dropLast(1)
+        }
+        url
+    }.filter { url ->
+        url.contains("cloudinary.com", ignoreCase = true) ||
+        url.contains("firebasestorage", ignoreCase = true) ||
+        url.startsWith("data:", ignoreCase = true) ||
+        url.startsWith("content://", ignoreCase = true) ||
+        url.startsWith("file://", ignoreCase = true) ||
+        isImageFile("", url) ||
+        isVideoFile("", url) ||
+        isPdfFile("", url)
+    }.distinct().toList()
+}
+
+fun extractCloudinaryUrls(text: String): List<String> = extractMediaUrls(text)
+
+@Composable
+fun CloudinaryMediaCard(
+    url: String,
+    fileNameHint: String = "",
+    isFromMe: Boolean,
+    onOpenImage: (String) -> Unit,
+    onOpenPdf: (String, String) -> Unit,
+    onOpenVideo: (String) -> Unit,
+    onOpenDocument: (String, String) -> Unit = { _, _ -> }
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val fileName = remember(url, fileNameHint) {
+        if (fileNameHint.isNotBlank()) fileNameHint
+        else {
+            val raw = url.substringAfterLast('/').substringBefore('?')
+            try {
+                java.net.URLDecoder.decode(raw, "UTF-8")
+            } catch (_: Exception) {
+                raw
+            }
+        }
+    }
+
+    val isImg = isImageFile(fileName, url)
+    val isPdf = isPdfFile(fileName, url)
+    val isVid = isVideoFile(fileName, url)
+    val ext = fileName.substringAfterLast('.', "").uppercase()
+
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardBg = if (isDarkTheme) {
+        if (isFromMe) Color(0xFF1E3A29) else Color(0xFF262D3D)
+    } else {
+        if (isFromMe) Color(0xFFBBE5A3) else Color(0xFFE8E8E8)
+    }
+    val cardBorder = if (isDarkTheme) Color(0xFF374359) else Color.LightGray.copy(alpha = 0.5f)
+    val primaryTextColor = if (isDarkTheme) Color(0xFFE1E7EF) else if (isFromMe) Color(0xFF075E54) else MaterialTheme.colorScheme.onSurface
+
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, cardBorder),
+        modifier = Modifier
+            .width(260.dp)
+            .padding(vertical = 2.dp)
+            .clickable {
+                if (isImg) onOpenImage(url)
+                else if (isPdf) onOpenPdf(url, fileName)
+                else if (isVid) onOpenVideo(url)
+                else onOpenDocument(url, fileName)
+            }
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (isImg) {
+                val imageModel = remember(url) {
+                    getImageModel(url)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(200.dp)
+                        .background(Color.Black.copy(alpha = 0.05f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AsyncImage(
+                        model = imageModel,
+                        contentDescription = fileName,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+            } else if (isVid) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    VideoThumbnailImage(
+                        filePath = url,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(Color.Black.copy(alpha = 0.5f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Reproduzir vídeo",
+                            modifier = Modifier.size(32.dp),
+                            tint = Color.White
+                        )
+                    }
+                }
+            } else {
+                // Document card (PDF, DOCX, XLSX, CSV, TXT, etc.)
+                val (docBadgeBg, docBadgeIcon, docBadgeText) = when {
+                    isPdf || ext == "PDF" -> Triple(Color(0xFFD32F2F), Icons.Default.PictureAsPdf, "PDF")
+                    ext in listOf("XLS", "XLSX", "CSV") -> Triple(Color(0xFF2E7D32), Icons.Default.TableChart, ext)
+                    ext in listOf("DOC", "DOCX") -> Triple(Color(0xFF1976D2), Icons.Default.Description, ext)
+                    ext in listOf("ZIP", "RAR", "7Z") -> Triple(Color(0xFFF57C00), Icons.AutoMirrored.Filled.InsertDriveFile, ext)
+                    else -> Triple(Color(0xFF075E54), Icons.AutoMirrored.Filled.InsertDriveFile, ext.ifEmpty { "DOC" })
+                }
+
+                Row(
+                    modifier = Modifier
+                        .padding(10.dp)
+                        .fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = docBadgeBg,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = docBadgeIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = Color.White
+                                )
+                                Text(
+                                    text = docBadgeText.take(4),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.width(10.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = fileName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            color = primaryTextColor
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (isPdf) "Documento PDF" else "$ext • Documento",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = primaryTextColor.copy(alpha = 0.7f)
+                        )
+                    }
+
+                    Spacer(Modifier.width(6.dp))
+
+                    IconButton(
+                        onClick = {
+                            scope.launch(Dispatchers.IO) {
+                                val success = downloadFile(context, url, fileName)
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        context,
+                                        if (success) "Download concluído!" else "Falha no download",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Baixar",
+                            modifier = Modifier.size(20.dp),
+                            tint = primaryTextColor
+                        )
+                    }
+                }
+            }
+
+            if (isImg || isVid) {
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val itemIcon = if (isImg) Icons.Default.Image else Icons.Default.Videocam
+                    Icon(
+                        imageVector = itemIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = primaryTextColor.copy(alpha = 0.8f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = fileName,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = primaryTextColor,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    IconButton(
+                        onClick = {
+                            scope.launch(Dispatchers.IO) {
+                                val success = downloadFile(context, url, fileName)
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        context,
+                                        if (success) "Download concluído!" else "Falha no download",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Baixar",
+                            modifier = Modifier.size(18.dp),
+                            tint = primaryTextColor
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatBubble(
@@ -1484,6 +1888,8 @@ fun ChatBubble(
     date: String,
     isFromMe: Boolean,
     currentUser: UserEntity,
+    onToggleVote: (Long, String) -> Unit,
+    modifier: Modifier = Modifier,
     role: String = "",
     isConfidential: Boolean = false,
     isSindicoOnly: Boolean = false,
@@ -1494,12 +1900,10 @@ fun ChatBubble(
     attachments: List<AttachmentWithVotes> = emptyList(),
     isSelected: Boolean = false,
     onLongClick: () -> Unit = {},
-    onToggleVote: (Long, String) -> Unit,
     onCloseVoting: (String?, Double?, Int?, Double?, String?, String?) -> Unit = { _, _, _, _, _, _ -> },
     onEditBudget: (() -> Unit)? = null,
     userRoleMap: Map<String, String> = emptyMap(),
-    reads: List<OccurrenceMessageReadEntity> = emptyList(),
-    modifier: Modifier = Modifier
+    reads: List<OccurrenceMessageReadEntity> = emptyList()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1580,188 +1984,70 @@ fun ChatBubble(
                         }
                     }
                     Spacer(Modifier.height(2.dp))
-                    if (text.isNotEmpty()) {
-                        Text(
-                            text = text, 
+                    
+                    val mediaUrlsInText = remember(text) { extractMediaUrls(text) }
+                    val attachmentPaths = remember(attachments) { attachments.map { it.attachment.filePath } }
+                    val textMediaToRender = remember(mediaUrlsInText, attachmentPaths) {
+                        mediaUrlsInText.filter { url -> !attachmentPaths.contains(url) }
+                    }
+
+                    val cleanText = remember(text, mediaUrlsInText) {
+                        if (text == "Mensagem sigilosa" || mediaUrlsInText.isEmpty()) text
+                        else {
+                            var clean = text
+                            mediaUrlsInText.forEach { url ->
+                                clean = clean.replace(url, "")
+                            }
+                            clean.trim()
+                        }
+                    }
+
+                    if (cleanText.isNotEmpty()) {
+                        val linkColor = if (isDarkTheme) Color(0xFF64B5F6) else if (isFromMe) Color(0xFF0D47A1) else Color(0xFF1976D2)
+                        ClickableUrlText(
+                            text = cleanText, 
                             style = MaterialTheme.typography.bodyMedium,
-                            fontStyle = if (text == "Mensagem sigilosa") FontStyle.Italic else FontStyle.Normal,
-                            color = if (text == "Mensagem sigilosa") Color.Gray else if (isDarkTheme) Color(0xFFF1F5F9) else Color.Black
+                            fontStyle = if (cleanText == "Mensagem sigilosa") FontStyle.Italic else FontStyle.Normal,
+                            color = if (cleanText == "Mensagem sigilosa") Color.Gray else if (isDarkTheme) Color(0xFFF1F5F9) else Color.Black,
+                            linkColor = linkColor
                         )
                     }
-                    
+
+                    if (textMediaToRender.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            textMediaToRender.forEach { url ->
+                                CloudinaryMediaCard(
+                                    url = url,
+                                    isFromMe = isFromMe,
+                                    onOpenImage = { fullScreenImagePath = it },
+                                    onOpenPdf = { path, name -> viewingPdf = Pair(path, name) },
+                                    onOpenVideo = { path -> fullScreenVideoPath = path },
+                                    onOpenDocument = { path, name -> viewingDocument = Pair(path, name) }
+                                )
+                            }
+                        }
+                    }
+
                     if (attachments.isNotEmpty() && text != "Mensagem sigilosa") {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             attachments.forEach { attWithVotes ->
                                 val att = attWithVotes.attachment
-                                val isImg = isImageFile(att.fileName, att.filePath)
-                                val isPdf = isPdfFile(att.fileName, att.filePath)
-                                val isVid = isVideoFile(att.fileName, att.filePath)
-
-                                Surface(
-                                    color = if (isFromMe) Color(0xFFC3E8B0) else Color(0xFFF0F0F0),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(0.5.dp, Color.LightGray.copy(alpha = 0.5f)),
-                                    modifier = Modifier.clickable {
-                                        if (isImg) {
+                                if (att.filePath.isNotBlank()) {
+                                    CloudinaryMediaCard(
+                                        url = att.filePath,
+                                        fileNameHint = att.fileName,
+                                        isFromMe = isFromMe,
+                                        onOpenImage = {
                                             val imageAttachments = attachments.filter { isImageFile(it.attachment.fileName, it.attachment.filePath) }
                                             val joinedPaths = imageAttachments.joinToString("|") { it.attachment.filePath }
-                                            fullScreenImagePath = if (joinedPaths.isNotEmpty()) joinedPaths else att.filePath
-                                        }
-                                        else if (isPdf) viewingPdf = Pair(att.filePath, att.fileName)
-                                        else if (isVid) fullScreenVideoPath = att.filePath
-                                        else openFile(context, att.filePath, att.fileName)
-                                    }
-                                ) {
-                                    Column {
-                                        if (isImg) {
-                                            val imageModel = remember(att.filePath) {
-                                                when {
-                                                    att.filePath.startsWith("data:") -> {
-                                                        try {
-                                                            val pure = if (att.filePath.contains(",")) att.filePath.substringAfter(",") else att.filePath
-                                                            val bytes = android.util.Base64.decode(pure, android.util.Base64.DEFAULT)
-                                                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                                        } catch (e: Exception) {
-                                                            e.printStackTrace()
-                                                            att.filePath
-                                                        }
-                                                    }
-                                                    att.filePath.startsWith("http") -> att.filePath
-                                                    else -> File(att.filePath)
-                                                }
-                                            }
-
-                                            AsyncImage(
-                                                model = imageModel,
-                                                contentDescription = null,
-                                                modifier = Modifier
-                                                    .fillMaxWidth(0.7f)
-                                                    .heightIn(max = 200.dp)
-                                                    .background(Color.Black.copy(alpha = 0.05f)),
-                                                contentScale = ContentScale.Crop
-                                            )
-                                            StorageSourceBadge(
-                                                filePath = att.filePath,
-                                                modifier = Modifier.padding(start = 8.dp, top = 4.dp)
-                                            )
-                                        } else if (isPdf) {
-                                            PdfThumbnailImage(
-                                                filePath = att.filePath,
-                                                fileName = att.fileName,
-                                                modifier = Modifier
-                                                    .fillMaxWidth(0.7f)
-                                                    .height(180.dp)
-                                                    .background(Color.White)
-                                            )
-                                            StorageSourceBadge(
-                                                filePath = att.filePath,
-                                                modifier = Modifier.padding(start = 8.dp, top = 4.dp)
-                                            )
-                                        } else if (isVid) {
-                                            VideoThumbnailImage(
-                                                filePath = att.filePath,
-                                                modifier = Modifier
-                                                    .fillMaxWidth(0.7f)
-                                                    .height(180.dp)
-                                                    .background(Color.Black)
-                                            )
-                                            StorageSourceBadge(
-                                                filePath = att.filePath,
-                                                modifier = Modifier.padding(start = 8.dp, top = 4.dp)
-                                            )
-                                        } else {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth(0.7f)
-                                                    .height(110.dp)
-                                                    .background(if (isFromMe) Color(0xFFB5DBA0) else Color(0xFFE2E2E2)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Column(
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.Center,
-                                                    modifier = Modifier.padding(8.dp)
-                                                ) {
-                                                    val ext = att.fileName.substringAfterLast('.', "").uppercase()
-                                                    val docIcon = when {
-                                                        ext == "PDF" -> Icons.Default.PictureAsPdf
-                                                        ext in listOf("XLS", "XLSX", "CSV") -> Icons.Default.TableChart
-                                                        ext in listOf("DOC", "DOCX") -> Icons.Default.Description
-                                                        else -> Icons.AutoMirrored.Filled.InsertDriveFile
-                                                    }
-                                                    Icon(
-                                                        docIcon,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(36.dp),
-                                                        tint = if (isFromMe) Color(0xFF075E54) else MaterialTheme.colorScheme.primary
-                                                    )
-                                                    Spacer(Modifier.height(4.dp))
-                                                    Surface(
-                                                        shape = RoundedCornerShape(4.dp),
-                                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
-                                                    ) {
-                                                        Text(
-                                                            text = if (ext.isNotEmpty()) ext else "ARQUIVO",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Bold,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                            color = MaterialTheme.colorScheme.primary
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            StorageSourceBadge(
-                                                filePath = att.filePath,
-                                                modifier = Modifier.padding(start = 8.dp, top = 4.dp)
-                                            )
-                                        }
-
-                                        Row(
-                                            Modifier.padding(8.dp).fillMaxWidth(0.7f),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                if (isImg) Icons.Default.Image else if (isVid) Icons.Default.Videocam else {
-                                                    val ext = att.fileName.substringAfterLast('.', "").uppercase()
-                                                    when {
-                                                        ext == "PDF" -> Icons.Default.PictureAsPdf
-                                                        ext in listOf("XLS", "XLSX", "CSV") -> Icons.Default.TableChart
-                                                        ext in listOf("DOC", "DOCX") -> Icons.Default.Description
-                                                        else -> Icons.AutoMirrored.Filled.InsertDriveFile
-                                                    }
-                                                },
-                                                null,
-                                                Modifier.size(20.dp),
-                                                tint = if (isFromMe) Color(0xFF075E54) else Color.Gray
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                att.fileName,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-
-                                            val canDownload = true
-                                            if (canDownload) {
-                                                IconButton(
-                                                    onClick = {
-                                                scope.launch(Dispatchers.IO) {
-                                                    val success = downloadFile(context, att.filePath, att.fileName)
-                                                    withContext(Dispatchers.Main) {
-                                                        Toast.makeText(context, if (success) "Download concluído!" else "Falha no download", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                }
-                                                    },
-                                                    modifier = Modifier.size(24.dp)
-                                                ) {
-                                                    Icon(Icons.Default.Download, null, Modifier.size(16.dp), tint = Color.Gray)
-                                                }
-                                            }
-                                        }
-                                    }
+                                            fullScreenImagePath = joinedPaths.ifEmpty { att.filePath }
+                                        },
+                                        onOpenPdf = { path, name -> viewingPdf = Pair(path, name) },
+                                        onOpenVideo = { path -> fullScreenVideoPath = path },
+                                        onOpenDocument = { path, name -> viewingDocument = Pair(path, name) }
+                                    )
                                 }
                             }
                         }
@@ -1804,7 +2090,7 @@ fun ChatBubble(
                                                 Text("Ainda não visualizada por outros usuários.", style = MaterialTheme.typography.bodyMedium)
                                             } else {
                                                 reads.forEach { read ->
-                                                    val timeStr = java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(read.timestamp))
+                                                    val timeStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(read.timestamp))
                                                     Text("• ${read.username} às $timeStr", style = MaterialTheme.typography.bodyMedium)
                                                 }
                                             }
@@ -1997,41 +2283,11 @@ fun CloseVotingDialog(
                             Text(if (selectedUri != null) "Alterar Documento" else "Adicionar Documento")
                         }
                         if (selectedUri != null) {
-                            val fName = getFileName(context, selectedUri!!)
-                            val isImg = isImageFile(fName, selectedUri.toString())
-                            val isPdf = isPdfFile(fName, selectedUri.toString())
-                            Spacer(Modifier.height(4.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    if (isImg) Icons.Default.Image else if (isPdf) Icons.Default.PictureAsPdf else Icons.AutoMirrored.Filled.InsertDriveFile,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = fName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(
-                                    onClick = { selectedUri = null },
-                                    modifier = Modifier.size(24.dp),
-                                    enabled = !isUploading
-                                ) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp),
-                                        tint = Color.Red
-                                    )
-                                }
-                            }
+                            SelectedAttachmentsPreview(
+                                selectedUris = listOf(selectedUri!!),
+                                onRemoveUri = { selectedUri = null },
+                                isUploading = isUploading
+                            )
                         }
                         if (isUploading) {
                             Spacer(Modifier.height(4.dp))
@@ -2132,23 +2388,10 @@ fun FullScreenImageDialog(filePath: String, onDismiss: () -> Unit) {
             ) { pageIndex ->
                 val url = pageUrls[pageIndex]
                 val imageModel = remember(url) {
-                    when {
-                        url.startsWith("data:") -> {
-                            try {
-                                val pure = if (url.contains(",")) url.substringAfter(",") else url
-                                val bytes = android.util.Base64.decode(pure, android.util.Base64.DEFAULT)
-                                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            } catch (e: Exception) {
-                                e.printStackTrace()
-                                url
-                            }
-                        }
-                        url.startsWith("http") -> url
-                        else -> File(sanitizeLocalPath(url))
-                    }
+                    getImageModel(url)
                 }
 
-                var scale by remember(pageIndex) { mutableStateOf(1f) }
+                var scale by remember(pageIndex) { mutableFloatStateOf(1f) }
                 var offset by remember(pageIndex) { mutableStateOf(Offset.Zero) }
                 val minScale = 1f
                 val maxScale = 5f
@@ -2268,6 +2511,7 @@ fun FullScreenImageDialog(filePath: String, onDismiss: () -> Unit) {
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun DocumentViewerDialog(filePath: String, fileName: String, onDismiss: () -> Unit) {
     var downloadingState by remember { mutableStateOf<Pair<String, Float>?>(null) }
@@ -2282,7 +2526,7 @@ fun DocumentViewerDialog(filePath: String, fileName: String, onDismiss: () -> Un
     val extension = fileName.substringAfterLast('.', "").lowercase()
     val viewerUrl = if (filePath.startsWith("http://") || filePath.startsWith("https://")) {
         if (extension in listOf("doc", "docx", "xls", "xlsx", "ppt", "pptx")) {
-            "https://docs.google.com/gview?embedded=true&url=" + android.net.Uri.encode(filePath)
+            "https://docs.google.com/gview?embedded=true&url=" + Uri.encode(filePath)
         } else {
             filePath
         }
@@ -2366,13 +2610,13 @@ fun DocumentViewerDialog(filePath: String, fileName: String, onDismiss: () -> Un
 @Composable
 fun PdfThumbnailImage(
     filePath: String,
-    fileName: String = "",
     modifier: Modifier = Modifier,
+    fileName: String = "",
     contentScale: ContentScale = ContentScale.Crop
 ) {
     val context = LocalContext.current
     var firstPageBitmap by remember(filePath) { mutableStateOf<Bitmap?>(null) }
-    var pageCount by remember(filePath) { mutableStateOf(0) }
+    var pageCount by remember(filePath) { mutableIntStateOf(0) }
     var isLoading by remember(filePath) { mutableStateOf(true) }
     var pdfLoadError by remember(filePath) { mutableStateOf<String?>(null) }
 
@@ -2411,7 +2655,11 @@ fun PdfThumbnailImage(
                         }
                     }
                     filePath.startsWith("content://") -> {
-                        context.contentResolver.openFileDescriptor(Uri.parse(filePath), "r")
+                        try {
+                            context.contentResolver.openFileDescriptor(Uri.parse(filePath), "r")
+                        } catch (_: Exception) {
+                            try { context.contentResolver.openFileDescriptor(filePath.toUri(), "r") } catch (_: Exception) { null }
+                        }
                     }
                     else -> {
                         val cleanPath = sanitizeLocalPath(filePath)
@@ -2430,7 +2678,7 @@ fun PdfThumbnailImage(
                         val page = pdfRenderer.openPage(0)
                         val width = page.width * 2
                         val height = page.height * 2
-                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        val bitmap = createBitmap(width, height, Bitmap.Config.ARGB_8888)
                         bitmap.eraseColor(android.graphics.Color.WHITE)
                         page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         page.close()
@@ -2540,6 +2788,7 @@ fun FullScreenPdfDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current.density
 
     var pdfBitmaps by remember(filePath) { mutableStateOf<List<Bitmap>?>(null) }
     var isLoading by remember(filePath) { mutableStateOf(true) }
@@ -2575,7 +2824,11 @@ fun FullScreenPdfDialog(
                         } else null
                     }
                     filePath.startsWith("content://") -> {
-                        context.contentResolver.openFileDescriptor(Uri.parse(filePath), "r")
+                        try {
+                            context.contentResolver.openFileDescriptor(Uri.parse(filePath), "r")
+                        } catch (_: Exception) {
+                            try { context.contentResolver.openFileDescriptor(filePath.toUri(), "r") } catch (_: Exception) { null }
+                        }
                     }
                     else -> {
                         val cleanPath = sanitizeLocalPath(filePath)
@@ -2588,14 +2841,13 @@ fun FullScreenPdfDialog(
                     val pdfRenderer = android.graphics.pdf.PdfRenderer(pfd)
                     val count = pdfRenderer.pageCount
                     val bitmaps = mutableListOf<Bitmap>()
-                    val density = context.resources.displayMetrics.density
                     val scale = (density * 1.5f).coerceAtLeast(1.5f)
 
                     for (i in 0 until count) {
                         val page = pdfRenderer.openPage(i)
                         val width = (page.width * scale).toInt()
                         val height = (page.height * scale).toInt()
-                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        val bitmap = createBitmap(width, height, Bitmap.Config.ARGB_8888)
                         bitmap.eraseColor(android.graphics.Color.WHITE)
                         page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         page.close()
@@ -2709,7 +2961,7 @@ fun FullScreenPdfDialog(
 
                                         withContext(Dispatchers.Main) {
                                             try {
-                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                                val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
                                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                                 }
                                                 context.startActivity(intent)
@@ -2722,7 +2974,7 @@ fun FullScreenPdfDialog(
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366))
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Send,
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp),
                                     tint = Color.White
@@ -2754,7 +3006,7 @@ fun FullScreenPdfDialog(
                         state = pagerState,
                         modifier = Modifier.fillMaxSize()
                     ) { pageIndex ->
-                        var scale by remember { mutableStateOf(1f) }
+                        var scale by remember { mutableFloatStateOf(1f) }
                         var offset by remember { mutableStateOf(Offset.Zero) }
                         val minScale = 1f
                         val maxScale = 5f
@@ -2892,7 +3144,7 @@ fun FullScreenPdfDialog(
                             }
 
                             IconButton(onClick = { openFile(context, filePath, fileName) }) {
-                                Icon(Icons.Default.OpenInNew, contentDescription = "Abrir externo", tint = Color.White)
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Abrir externo", tint = Color.White)
                             }
 
                             IconButton(onClick = onDismiss) {
@@ -2952,7 +3204,7 @@ fun FullScreenPdfDialog(
                                                     .align(Alignment.BottomCenter)
                                                     .background(Color.Black.copy(alpha = 0.7f))
                                                     .fillMaxWidth(),
-                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                textAlign = TextAlign.Center,
                                                 fontSize = 9.sp
                                             )
                                         }
@@ -2971,11 +3223,20 @@ fun FullScreenPdfDialog(
 fun CameraPreviewCaptionDialog(
     photoUri: Uri,
     onDismiss: () -> Unit,
-    onSend: (String, String) -> Unit
+    onSend: (String, Uri) -> Unit
 ) {
     val context = LocalContext.current
     var caption by remember { mutableStateOf("") }
-    val base64Data = remember(photoUri) { com.example.condsuites.utils.fileUriToBase64(context, photoUri) }
+    val imageBitmap = remember(photoUri) {
+        try {
+            val inputStream = context.contentResolver.openInputStream(photoUri)
+            val bmp = android.graphics.BitmapFactory.decodeStream(inputStream)
+            inputStream?.close()
+            bmp?.asImageBitmap()
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2991,27 +3252,16 @@ fun CameraPreviewCaptionDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (base64Data != null) {
-                    val imageModel = remember(base64Data) {
-                        try {
-                            val pure = if (base64Data.contains(",")) base64Data.substringAfter(",") else base64Data
-                            val bytes = android.util.Base64.decode(pure, android.util.Base64.DEFAULT)
-                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        } catch (_: Exception) {
-                            null
-                        }
-                    }
-                    if (imageModel != null) {
-                        Image(
-                            bitmap = imageModel.asImageBitmap(),
-                            contentDescription = "Prévia da foto",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(320.dp)
-                                .clip(RoundedCornerShape(12.dp)),
-                            contentScale = ContentScale.Fit
-                        )
-                    }
+                if (imageBitmap != null) {
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = "Prévia da foto",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(320.dp)
+                            .clip(RoundedCornerShape(12.dp)),
+                        contentScale = ContentScale.Fit
+                    )
                 }
 
                 OutlinedTextField(
@@ -3028,15 +3278,13 @@ fun CameraPreviewCaptionDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (base64Data != null) {
-                        onSend(caption.trim(), base64Data)
-                        onDismiss()
-                    }
+                    onSend(caption.trim(), photoUri)
+                    onDismiss()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366)),
                 shape = RoundedCornerShape(24.dp)
             ) {
-                Icon(Icons.Default.Send, contentDescription = null, tint = Color.White)
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White)
                 Spacer(Modifier.width(8.dp))
                 Text("Enviar Foto", color = Color.White, fontWeight = FontWeight.Bold)
             }
@@ -3065,6 +3313,7 @@ fun extractMultipleBudgets(messageText: String): List<BudgetDetails> {
     return budgets
 }
 
+@Suppress("unused")
 @Composable
 fun AddLinkAttachmentDialog(
     onDismiss: () -> Unit,
@@ -3111,4 +3360,178 @@ fun AddLinkAttachmentDialog(
             }
         }
     )
+}
+
+@Composable
+fun SelectedAttachmentsPreview(
+    selectedUris: List<Uri>,
+    onRemoveUri: (Uri) -> Unit,
+    isUploading: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    if (selectedUris.isEmpty()) return
+    
+    val context = LocalContext.current
+    var fullScreenImagePath by remember { mutableStateOf<String?>(null) }
+    var viewingPdf by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var fullScreenVideoPath by remember { mutableStateOf<String?>(null) }
+
+    Column(modifier = modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(
+            text = "Anexos selecionados (${selectedUris.size}) - Toque na miniatura para abrir:",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+
+        androidx.compose.foundation.lazy.LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 4.dp)
+        ) {
+            items(items = selectedUris, key = { uri -> uri.toString() }) { uri ->
+                val fileName = getFileName(context, uri)
+                val isImg = isImageFile(fileName, uri.toString())
+                val isPdf = isPdfFile(fileName, uri.toString())
+                val isVid = isVideoFile(fileName, uri.toString())
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .width(105.dp)
+                        .height(125.dp)
+                        .clickable {
+                            val uriStr = uri.toString()
+                            if (isImg) {
+                                val imageUris = selectedUris.filter { isImageFile(getFileName(context, it), it.toString()) }
+                                val joined = imageUris.joinToString("|") { it.toString() }
+                                fullScreenImagePath = joined.ifEmpty { uriStr }
+                            } else if (isPdf) {
+                                viewingPdf = Pair(uriStr, fileName)
+                            } else if (isVid) {
+                                fullScreenVideoPath = uriStr
+                            } else {
+                                openFile(context, uriStr, fileName)
+                            }
+                        }
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(82.dp)
+                                    .background(Color.Black.copy(alpha = 0.05f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isImg) {
+                                    val imageModel = remember(uri) {
+                                        getImageModel(uri.toString())
+                                    }
+                                    AsyncImage(
+                                        model = imageModel,
+                                        contentDescription = fileName,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                } else if (isPdf) {
+                                    PdfThumbnailImage(
+                                        filePath = uri.toString(),
+                                        fileName = fileName,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else if (isVid) {
+                                    VideoThumbnailImage(
+                                        filePath = uri.toString(),
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    val ext = fileName.substringAfterLast('.', "").uppercase()
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = when (ext) {
+                                                "XLS", "XLSX", "CSV" -> Icons.Default.TableChart
+                                                "DOC", "DOCX" -> Icons.Default.Description
+                                                else -> Icons.AutoMirrored.Filled.InsertDriveFile
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(32.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = ext.ifEmpty { "DOC" },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = fileName,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { onRemoveUri(uri) },
+                            enabled = !isUploading,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(2.dp)
+                                .size(22.dp)
+                                .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Remover",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (fullScreenImagePath != null) {
+        FullScreenImageDialog(
+            filePath = fullScreenImagePath!!,
+            onDismiss = { fullScreenImagePath = null }
+        )
+    }
+
+    if (viewingPdf != null) {
+        FullScreenPdfDialog(
+            filePath = viewingPdf!!.first,
+            fileName = viewingPdf!!.second,
+            onDismiss = { viewingPdf = null }
+        )
+    }
+
+    if (fullScreenVideoPath != null) {
+        FullScreenVideoDialog(
+            videoPath = fullScreenVideoPath!!,
+            onDismiss = { fullScreenVideoPath = null }
+        )
+    }
 }

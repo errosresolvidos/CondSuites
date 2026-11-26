@@ -148,6 +148,26 @@ fun generateReadEntityId(messageId: Long, username: String): String {
     return "${messageId}_${username.trim().lowercase()}"
 }
 
+data class MessageWithReads(
+    @Embedded val message: OccurrenceMessageEntity,
+    @Relation(
+        entity = OccurrenceMessageReadEntity::class,
+        parentColumn = "id",
+        entityColumn = "messageId"
+    )
+    val reads: List<OccurrenceMessageReadEntity>
+)
+
+data class OccurrenceWithMessagesSummary(
+    @Embedded val occurrence: OccurrenceEntity,
+    @Relation(
+        entity = OccurrenceMessageEntity::class,
+        parentColumn = "id",
+        entityColumn = "occurrenceId"
+    )
+    val messages: List<MessageWithReads>
+)
+
 data class OccurrenceWithMessages(
     @Embedded val occurrence: OccurrenceEntity,
     @Relation(
@@ -273,5 +293,22 @@ fun getOccurrenceLastActivityMillis(occ: OccurrenceEntity, messages: List<Messag
         }
     }
     return getOccurrenceCreationMillis(occ, messages)
+}
+
+fun getOccurrenceLastActivityMillisFromReads(occ: OccurrenceEntity, messages: List<MessageWithReads>): Long {
+    val lastMsg = messages.maxByOrNull { it.message.id }?.message
+    if (lastMsg != null) {
+        if (lastMsg.id > 1_000_000_000_000L) {
+            return lastMsg.id
+        }
+        if (lastMsg.date.isNotBlank()) {
+            try {
+                val sdf = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                val parsed = sdf.parse(lastMsg.date)
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {}
+        }
+    }
+    return getOccurrenceCreationMillis(occ, emptyList())
 }
 

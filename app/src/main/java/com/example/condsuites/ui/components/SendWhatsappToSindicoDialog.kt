@@ -2,6 +2,7 @@ package com.example.condsuites.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.condsuites.utils.formatMessagePreview
 import com.example.condsuites.data.model.MessageWithAttachments
 import com.example.condsuites.data.model.OccurrenceEntity
 import com.example.condsuites.data.model.OccurrenceWithMessages
@@ -237,7 +239,7 @@ fun SendWhatsappToSindicoDialog(
 
                             val url = "https://api.whatsapp.com/send?phone=$phoneWithCountry&text=${Uri.encode(formattedMsg)}"
                             try {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                val intent = Intent(Intent.ACTION_VIEW, url.toUri())
                                 context.startActivity(intent)
                                 onDismiss()
                             } catch (_: Exception) {
@@ -290,7 +292,8 @@ fun buildWhatsappOccurrenceMessage(
     if (lastMsgWithAtts != null) {
         val msg = lastMsgWithAtts.message
         val sender = if (msg.senderUsername.isBlank()) "Anônimo" else msg.senderUsername
-        val cleanMsgText = msg.text.trim()
+        val atts = lastMsgWithAtts.attachments.map { it.attachment.fileName to it.attachment.filePath }
+        val cleanMsgText = formatMessagePreview(msg.text, atts)
 
         sb.append("\n💬 *Última mensagem (Atenção necessária):*\n")
         sb.append("\"$cleanMsgText\"\n")

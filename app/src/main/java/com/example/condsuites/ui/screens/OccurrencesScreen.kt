@@ -3,6 +3,7 @@ package com.example.condsuites.ui.screens
 import android.net.Uri
 import android.widget.Toast
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.*
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -46,6 +47,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.condsuites.data.dao.AppDao
 import com.example.condsuites.data.model.*
+import com.example.condsuites.data.preferences.UserPreferences
+import com.example.condsuites.ui.components.OccurrencePopupDialog
 import com.example.condsuites.service.FirestoreSyncManager
 import com.example.condsuites.service.sync.OccurrenceSyncScheduler
 import com.example.condsuites.data.model.SyncStatus
@@ -55,10 +58,11 @@ import com.example.condsuites.ui.components.BudgetOptionChoiceDialog
 import com.example.condsuites.ui.components.BudgetReplyDialog
 import com.example.condsuites.ui.components.AddLinkAttachmentDialog
 import com.example.condsuites.ui.components.CameraPreviewCaptionDialog
-import com.example.condsuites.utils.fileUriToBase64
+import com.example.condsuites.ui.components.SelectedAttachmentsPreview
 import androidx.core.content.FileProvider
 import java.io.File
 import com.example.condsuites.ui.components.ChatBubble
+import com.example.condsuites.ui.components.ClickableUrlText
 import com.example.condsuites.ui.components.CloseVotingDialog
 import com.example.condsuites.ui.components.ConfirmDeleteOccurrenceDialog
 import com.example.condsuites.ui.components.ProfessionalBudgetActionButton
@@ -67,7 +71,9 @@ import com.example.condsuites.utils.CurrencyVisualTransformation
 import com.example.condsuites.utils.copyFileToInternalStorage
 import com.example.condsuites.utils.deleteCloudinaryFile
 import com.example.condsuites.utils.formatCurrency
+import com.example.condsuites.utils.formatMessagePreview
 import com.example.condsuites.utils.getFileName
+import kotlinx.coroutines.withContext
 import com.example.condsuites.utils.isImageFile
 import com.example.condsuites.utils.isPdfFile
 import com.example.condsuites.utils.isVideoFile
@@ -110,7 +116,7 @@ fun OccurrencesScreen(
 ) {
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val context = LocalContext.current
-    val occurrences by dao.getAllOccurrences().collectAsState(initial = emptyList())
+    val occurrences by dao.getAllOccurrencesSummary().collectAsState(initial = emptyList())
     val users by dao.getAllUsersFlow().collectAsState(initial = emptyList())
     val userRoleMap = remember(users) { users.associate { it.username.lowercase() to it.role } }
     val sortedOccList = remember(occurrences) { occurrences.sortedBy { it.occurrence.id } }
@@ -134,36 +140,96 @@ fun OccurrencesScreen(
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var occToDelete by remember { mutableStateOf<OccurrenceEntity?>(null) }
-    var occurrenceToToggleUrgent by remember { mutableStateOf<OccurrenceWithMessages?>(null) }
+    var occurrenceToToggleUrgent by remember { mutableStateOf<OccurrenceWithMessagesSummary?>(null) }
     var expandedOccurrenceId by remember { mutableStateOf<Long?>(initialExpandedOccurrenceId) }
     var currentSessionExpandedOccurrenceId by remember { mutableStateOf<Long?>(null) }
     var targetSelectedMessage by remember { mutableStateOf<OccurrenceMessageEntity?>(selectedMessage) }
+    var occurrenceForPopup by remember { mutableStateOf<OccurrenceWithMessagesSummary?>(null) }
+    var popupOccNumber by remember { mutableStateOf<Long>(1L) }
 
     val listState = rememberLazyListState()
 
-    LaunchedEffect(initialExpandedOccurrenceId, occurrences) {
+    val filteredOccurrences = occurrences.filter {
+        val isArchived = it.occurrence.status == "ARQUIVADA"
+        val isTargetConselho = it.occurrence.type == "CONSELHO"
+        val isTargetZelador = it.occurrence.type == "GERAL"
+        val isTargetAdmin = it.occurrence.type == "ADMIN"
+
+        val matchesTab = when (tabs.getOrNull(selectedTab)) {
+            "Arquivadas" -> isArchived && !isTargetAdmin
+            "Conselho" -> isTargetConselho && !isArchived
+            "Admin" -> isTargetAdmin
+            else -> isTargetZelador && !isArchived
+        }
+
+        val canAccess = canUserSeeOccurrence(it.occurrence, currentUser)
+
+        val matchesSearch = it.occurrence.title.contains(searchQuery, ignoreCase = true) ||
+                it.occurrence.apartment.contains(searchQuery, ignoreCase = true) ||
+                it.messages.any { msg -> msg.message.text.contains(searchQuery, ignoreCase = true) }
+
+        val matchesStatusFilter = when (selectedStatusFilter) {
+            "Urgentes" -> it.occurrence.isUrgent
+            "Abertas" -> it.occurrence.status == "ABERTA" && !it.occurrence.isUrgent
+            "Finalizadas" -> it.occurrence.status == "FINALIZADA"
+            else -> true
+        }
+
+        matchesTab && canAccess && matchesStatusFilter && (searchQuery.isEmpty() || matchesSearch)
+    }.sortedWith(
+        compareBy<OccurrenceWithMessagesSummary> { 
+            when {
+                it.occurrence.isUrgent -> 0
+                it.occurrence.status == "ABERTA" -> 1
+                it.occurrence.status == "FINALIZADA" -> 2
+                else -> 3
+            }
+        }.thenByDescending { 
+            val occIndex = sortedOccList.indexOfFirst { sorted -> sorted.occurrence.id == it.occurrence.id }
+            if (occIndex >= 0) (occIndex + 1).toLong() else it.occurrence.id
+        }
+    )
+
+    var hasHandledInitial by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialExpandedOccurrenceId) {
         val targetId = initialExpandedOccurrenceId
-        if (targetId != null) {
-            expandedOccurrenceId = targetId
-            selectedStatusFilter = "Todas"
-            searchQuery = ""
+        if (targetId != null && !hasHandledInitial) {
+            hasHandledInitial = true
             val targetOcc = occurrences.find { it.occurrence.id == targetId }
             if (targetOcc != null) {
+                selectedStatusFilter = "Todas"
+                searchQuery = ""
                 val isArchived = targetOcc.occurrence.status == "ARQUIVADA"
                 val isConselho = targetOcc.occurrence.type == "CONSELHO"
                 val isAdmin = targetOcc.occurrence.type == "ADMIN"
-                selectedTab = when {
-                    isAdmin && tabs.contains("Admin") -> tabs.indexOf("Admin")
-                    isArchived && tabs.contains("Arquivadas") -> tabs.indexOf("Arquivadas")
-                    isConselho && tabs.contains("Conselho") -> tabs.indexOf("Conselho")
-                    else -> 0
+                val targetTabName = when {
+                    isAdmin && tabs.contains("Admin") -> "Admin"
+                    isArchived && tabs.contains("Arquivadas") -> "Arquivadas"
+                    isConselho && tabs.contains("Conselho") -> "Conselho"
+                    else -> tabs.getOrNull(0) ?: "Zelador"
                 }
+                val targetTabIndex = tabs.indexOf(targetTabName)
+                if (targetTabIndex != -1) {
+                    selectedTab = targetTabIndex
+                }
+
                 val lastMsg = targetOcc.messages.maxByOrNull { it.message.id }?.message
                 if (lastMsg != null) {
                     targetSelectedMessage = lastMsg
                 }
+
+                val index = snapshotFlow { filteredOccurrences }
+                    .map { list -> list.indexOfFirst { it.occurrence.id == targetId } }
+                    .first { it >= 0 }
+
+                expandedOccurrenceId = targetId
+                listState.animateScrollToItem(index)
+                onExpandedOccurrenceConsumed()
+
+                kotlinx.coroutines.delay(600)
+                expandedOccurrenceId = null
             }
-            onExpandedOccurrenceConsumed()
         }
     }
 
@@ -203,62 +269,11 @@ fun OccurrencesScreen(
         )
     }
 
-    val filteredOccurrences = occurrences.filter {
-        val isArchived = it.occurrence.status == "ARQUIVADA"
-        val isTargetConselho = it.occurrence.type == "CONSELHO"
-        val isTargetZelador = it.occurrence.type == "GERAL"
-        val isTargetAdmin = it.occurrence.type == "ADMIN"
-
-        val matchesTab = when (tabs.getOrNull(selectedTab)) {
-            "Arquivadas" -> isArchived && !isTargetAdmin
-            "Conselho" -> isTargetConselho && !isArchived
-            "Admin" -> isTargetAdmin
-            else -> isTargetZelador && !isArchived
-        }
-
-        val canAccess = canUserSeeOccurrence(it.occurrence, currentUser)
-
-        val matchesSearch = it.occurrence.title.contains(searchQuery, ignoreCase = true) ||
-                it.occurrence.apartment.contains(searchQuery, ignoreCase = true) ||
-                it.messages.any { msg -> msg.message.text.contains(searchQuery, ignoreCase = true) }
-
-        val matchesStatusFilter = when (selectedStatusFilter) {
-            "Urgentes" -> it.occurrence.isUrgent
-            "Abertas" -> it.occurrence.status == "ABERTA" && !it.occurrence.isUrgent
-            "Finalizadas" -> it.occurrence.status == "FINALIZADA"
-            else -> true
-        }
-
-        matchesTab && canAccess && matchesStatusFilter && (searchQuery.isEmpty() || matchesSearch)
-    }.sortedWith(
-        compareBy<OccurrenceWithMessages> { 
-            when {
-                it.occurrence.isUrgent -> 0
-                it.occurrence.status == "ABERTA" -> 1
-                it.occurrence.status == "FINALIZADA" -> 2
-                else -> 3
-            }
-        }.thenByDescending { 
-            val occIndex = sortedOccList.indexOfFirst { sorted -> sorted.occurrence.id == it.occurrence.id }
-            if (occIndex >= 0) (occIndex + 1).toLong() else it.occurrence.id
-        }
-    )
-
-    LaunchedEffect(expandedOccurrenceId, filteredOccurrences) {
-        val targetId = expandedOccurrenceId
-        if (targetId != null) {
-            kotlinx.coroutines.delay(100)
-            val index = filteredOccurrences.indexOfFirst { it.occurrence.id == targetId }
-            if (index >= 0) {
-                listState.animateScrollToItem(index)
-            }
-        }
-    }
-
     Box(Modifier.fillMaxSize()) {
         DisposableEffect(Unit) {
             onDispose {
                 currentSessionExpandedOccurrenceId = null
+                expandedOccurrenceId = null
             }
         }
         Column(Modifier.fillMaxSize()) {
@@ -406,6 +421,7 @@ fun OccurrencesScreen(
                             val canPrioritize = currentUser.role == "Zelador" || currentUser.role == "Conselheiro Fiscal" || currentUser.role == "Síndico" || currentUser.role == "ADMIN" || isSuperAdmin
                             OccurrenceCard(
                                 occWithMsgs = occWithMsgs,
+                                dao = dao,
                                 occNumber = occNumber,
                                 currentUser = currentUser,
                                 userRoleMap = userRoleMap,
@@ -413,6 +429,10 @@ fun OccurrencesScreen(
                                 isCompact = isCompact,
                                 isSelected = isSelected,
                                 canPrioritize = canPrioritize,
+                                onOpenPopup = {
+                                    occurrenceForPopup = occWithMsgs
+                                    popupOccNumber = occNumber
+                                },
                                 onToggleUrgent = {
                                     occurrenceToToggleUrgent = occWithMsgs
                                 },
@@ -488,7 +508,7 @@ fun OccurrencesScreen(
                                                             OccurrenceSyncScheduler.scheduleSync(context)
                                                         }
                                                     } else {
-                                                        AppErrorHandler.showError("Falha no upload do anexo para o Firebase Storage. Verifique sua conexão.")
+                                                        AppErrorHandler.showError("Falha no upload do anexo para o Cloudinary. Verifique sua conexão.")
                                                     }
                                                 }
                                             } else {
@@ -593,35 +613,60 @@ fun OccurrencesScreen(
 
                                         for ((index, uri) in uris.withIndex()) {
                                             val fileName = getFileName(context, uri)
-                                            val downloadUrl = suspendCancellableCoroutine<String?> { continuation ->
-                                                uploadImageToCloudinary(context, uri) { path ->
-                                                    if (continuation.isActive) {
-                                                        continuation.resume(path)
+                                            val attId = System.currentTimeMillis() + index + 1
+                                            val localAtt = OccurrenceAttachmentEntity(
+                                                id = attId,
+                                                messageId = msgId,
+                                                occurrenceId = occWithMsgs.occurrence.id,
+                                                fileName = fileName,
+                                                filePath = uri.toString(),
+                                                syncStatus = SyncStatus.PENDING_UPDATE.name
+                                            )
+                                            dao.insertAttachmentReplace(localAtt)
+
+                                            scope.launch(Dispatchers.IO) {
+                                                val downloadUrl = suspendCancellableCoroutine<String?> { continuation ->
+                                                    uploadImageToCloudinary(context, uri) { path ->
+                                                        if (continuation.isActive) {
+                                                            continuation.resume(path)
+                                                        }
                                                     }
                                                 }
-                                            }
 
-                                            if (downloadUrl != null) {
-                                                val attId = System.currentTimeMillis() + index + 1
-                                                val att = OccurrenceAttachmentEntity(
-                                                    id = attId,
-                                                    messageId = msgId,
-                                                    occurrenceId = occWithMsgs.occurrence.id,
-                                                    fileName = fileName,
-                                                    filePath = downloadUrl,
-                                                    syncStatus = SyncStatus.SYNCED.name
-                                                )
-                                                dao.insertAttachmentReplace(att)
-                                                FirestoreSyncManager.syncAttachment(att)
-                                                OccurrenceSyncScheduler.scheduleSync(context)
-                                                val pOcc = dao.getOccurrenceEntityById(occWithMsgs.occurrence.id)
-                                                if (pOcc != null) {
-                                                    pOcc.syncStatus = SyncStatus.SYNCED.name
-                                                    dao.updateOccurrence(pOcc)
-                                                    FirestoreSyncManager.syncOccurrence(pOcc)
+                                                if (downloadUrl != null) {
+                                                    val syncedAtt = localAtt.copy(
+                                                        filePath = downloadUrl,
+                                                        syncStatus = SyncStatus.SYNCED.name
+                                                    )
+                                                    dao.insertAttachmentReplace(syncedAtt)
+                                                    FirestoreSyncManager.syncAttachment(syncedAtt)
+
+                                                    val currentMsg = dao.getOccurrenceMessageById(msgId)
+                                                    if (currentMsg != null) {
+                                                        val updatedText = if (currentMsg.text.isBlank()) {
+                                                            downloadUrl
+                                                        } else if (!currentMsg.text.contains(downloadUrl)) {
+                                                            "${currentMsg.text}\n$downloadUrl"
+                                                        } else {
+                                                            currentMsg.text
+                                                        }
+                                                        if (updatedText != currentMsg.text) {
+                                                            val updatedMsg = currentMsg.copy(text = updatedText, syncStatus = SyncStatus.SYNCED.name)
+                                                            dao.updateOccurrenceMessage(updatedMsg)
+                                                            FirestoreSyncManager.syncOccurrenceMessage(updatedMsg)
+                                                        }
+                                                    }
+
+                                                    OccurrenceSyncScheduler.scheduleSync(context)
+                                                    val pOcc = dao.getOccurrenceEntityById(occWithMsgs.occurrence.id)
+                                                    if (pOcc != null) {
+                                                        pOcc.syncStatus = SyncStatus.SYNCED.name
+                                                        dao.updateOccurrence(pOcc)
+                                                        FirestoreSyncManager.syncOccurrence(pOcc)
+                                                    }
+                                                } else {
+                                                    AppErrorHandler.showError("Falha no upload do anexo '$fileName' para o Cloudinary. Verifique sua conexão.")
                                                 }
-                                            } else {
-                                                AppErrorHandler.showError("Falha no upload do anexo '$fileName' para o Firebase Storage. Verifique sua conexão.")
                                             }
                                         }
 
@@ -1292,6 +1337,24 @@ OccurrenceSyncScheduler.scheduleSync(context)
                 }
             )
         }
+
+        if (occurrenceForPopup != null) {
+            OccurrencePopupDialog(
+                occWithMsgsSummary = occurrenceForPopup!!,
+                occNumber = popupOccNumber,
+                currentUser = currentUser,
+                dao = dao,
+                context = context,
+                scope = scope,
+                isDarkTheme = isDarkTheme,
+                users = users,
+                onDismiss = { occurrenceForPopup = null },
+                onNavigateToOccurrence = { occId ->
+                    occurrenceForPopup = null
+                    expandedOccurrenceId = occId
+                }
+            )
+        }
     }
 }
 
@@ -1507,6 +1570,107 @@ fun OccurrencePinnedHeader(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun OccurrenceCard(
+    occWithMsgs: OccurrenceWithMessagesSummary,
+    dao: AppDao,
+    occNumber: Any = occWithMsgs.occurrence.id,
+    currentUser: UserEntity,
+    userRoleMap: Map<String, String> = emptyMap(),
+    allUsers: List<UserEntity> = emptyList(),
+    isCompact: Boolean = true,
+    isSelected: Boolean = false,
+    hideHeader: Boolean = false,
+    onExpand: (() -> Unit)? = null,
+    initiallyExpanded: Boolean = false,
+    modifier: Modifier = Modifier,
+    onLongClickCard: () -> Unit = {},
+    selectedMessage: OccurrenceMessageEntity? = null,
+    onMessageSelected: (OccurrenceMessageEntity?) -> Unit = {},
+    onReply: (String, Boolean, Boolean, List<Uri>, Boolean, Boolean) -> Unit,
+    onUpdateStatus: (String) -> Unit,
+    onMarkAsRead: () -> Unit,
+    onDeleteMessage: (Long) -> Unit,
+    onEditMessage: ((Long, String) -> Unit)? = null,
+    onToggleVote: (Long, String) -> Unit,
+    onCloseVoting: (Long, String?, Double?, Int?, Double?, String?, String?) -> Unit,
+    onDelete: () -> Unit,
+    canPrioritize: Boolean = false,
+    onToggleUrgent: (() -> Unit)? = null,
+    onOpenPopup: (() -> Unit)? = null,
+    onEditOccurrence: ((newApartment: String, newTitle: String, newDescription: String, newDestination: String) -> Unit)? = null,
+    onDefineBudgets: (List<BudgetDraft>) -> Unit = {}
+) {
+    val scope = rememberCoroutineScope()
+    var fullOccWithMsgs by remember { mutableStateOf<OccurrenceWithMessages?>(null) }
+    var isExpandedState by remember { mutableStateOf(initiallyExpanded) }
+
+    LaunchedEffect(isExpandedState, occWithMsgs) {
+        if (isExpandedState) {
+            fullOccWithMsgs = withContext(Dispatchers.IO) {
+                dao.getOccurrenceWithMessagesById(occWithMsgs.occurrence.id)
+            }
+        }
+    }
+
+    val fallbackFull = remember(occWithMsgs) {
+        OccurrenceWithMessages(
+            occurrence = occWithMsgs.occurrence,
+            messages = occWithMsgs.messages.map { msgWithRead ->
+                MessageWithAttachments(
+                    message = msgWithRead.message,
+                    attachments = emptyList(),
+                    reads = msgWithRead.reads
+                )
+            }
+        )
+    }
+    val activeItem = fullOccWithMsgs ?: fallbackFull
+
+    OccurrenceCard(
+        occWithMsgs = activeItem,
+        occNumber = occNumber,
+        currentUser = currentUser,
+        userRoleMap = userRoleMap,
+        allUsers = allUsers,
+        isCompact = isCompact,
+        isSelected = isSelected,
+        hideHeader = hideHeader,
+        onExpand = {
+            isExpandedState = !isExpandedState
+            onExpand?.invoke()
+        },
+        initiallyExpanded = isExpandedState,
+        modifier = modifier,
+        onLongClickCard = onLongClickCard,
+        selectedMessage = selectedMessage,
+        onMessageSelected = onMessageSelected,
+        onReply = { text, isCouncilOnly, isSindicoOnly, uris, isBudget, expandCard ->
+            onReply(text, isCouncilOnly, isSindicoOnly, uris, isBudget, expandCard)
+            scope.launch(Dispatchers.IO) {
+                kotlinx.coroutines.delay(100)
+                val refreshed = dao.getOccurrenceWithMessagesById(occWithMsgs.occurrence.id)
+                withContext(Dispatchers.Main) {
+                    fullOccWithMsgs = refreshed
+                }
+            }
+        },
+        onUpdateStatus = onUpdateStatus,
+        onMarkAsRead = onMarkAsRead,
+        onDeleteMessage = onDeleteMessage,
+        onEditMessage = onEditMessage,
+        onToggleVote = onToggleVote,
+        onCloseVoting = onCloseVoting,
+        onDelete = onDelete,
+        canPrioritize = canPrioritize,
+        onToggleUrgent = onToggleUrgent,
+        onOpenPopup = onOpenPopup,
+        onEditOccurrence = onEditOccurrence,
+        onDefineBudgets = onDefineBudgets
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun OccurrenceCard(
     occWithMsgs: OccurrenceWithMessages,
     occNumber: Any = occWithMsgs.occurrence.id,
     currentUser: UserEntity,
@@ -1531,6 +1695,7 @@ fun OccurrenceCard(
     onDelete: () -> Unit,
     canPrioritize: Boolean = false,
     onToggleUrgent: (() -> Unit)? = null,
+    onOpenPopup: (() -> Unit)? = null,
     onEditOccurrence: ((newApartment: String, newTitle: String, newDescription: String, newDestination: String) -> Unit)? = null,
     onDefineBudgets: (List<BudgetDraft>) -> Unit = {}
 ) {
@@ -1560,13 +1725,66 @@ fun OccurrenceCard(
     val scope = rememberCoroutineScope()
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    var userTappedField by remember { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val inputInteractionSource = remember { MutableInteractionSource() }
 
     LaunchedEffect(inputInteractionSource) {
         inputInteractionSource.interactions.collect { interaction ->
             if (interaction is PressInteraction.Release) {
+                userTappedField = true
                 keyboardController?.show()
+                scope.launch {
+                    kotlinx.coroutines.delay(100)
+                    try {
+                        bringIntoViewRequester.bringIntoView()
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                    kotlinx.coroutines.delay(250)
+                    try {
+                        bringIntoViewRequester.bringIntoView()
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(userTappedField) {
+        if (userTappedField) {
+            scope.launch {
+                kotlinx.coroutines.delay(150)
+                try {
+                    bringIntoViewRequester.bringIntoView()
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+                kotlinx.coroutines.delay(250)
+                try {
+                    bringIntoViewRequester.bringIntoView()
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(initiallyExpanded) {
+        if (initiallyExpanded) {
+            scope.launch {
+                kotlinx.coroutines.delay(350)
+                try {
+                    userTappedField = true
+                    focusRequester.requestFocus()
+                    keyboardController?.hide()
+                    kotlinx.coroutines.delay(50)
+                    keyboardController?.hide()
+                    bringIntoViewRequester.bringIntoView()
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
             }
         }
     }
@@ -1590,22 +1808,15 @@ fun OccurrenceCard(
         CameraPreviewCaptionDialog(
             photoUri = capturedPhotoUri!!,
             onDismiss = { capturedPhotoUri = null },
-            onSend = { caption, base64 ->
+            onSend = { caption, photoUriToSend ->
                 capturedPhotoUri = null
-                onReply(caption, isCouncilOnly, isSindicoOnly, listOf(Uri.parse(base64)), false, true)
+                onReply(caption, isCouncilOnly, isSindicoOnly, listOf(photoUriToSend), false, false)
             }
         )
     }
 
     val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        uris.forEach { uri ->
-            val base64 = fileUriToBase64(context, uri)
-            if (base64 != null) {
-                selectedUris.add(Uri.parse(base64))
-            } else {
-                selectedUris.add(uri)
-            }
-        }
+        selectedUris.addAll(uris)
     }
     var pendingBudgets by remember { mutableStateOf<List<BudgetDraft>>(emptyList()) }
     var showDefineBudgetDialog by remember { mutableStateOf(false) }
@@ -1618,8 +1829,14 @@ fun OccurrenceCard(
     var messageToEdit by remember { mutableStateOf<OccurrenceMessageEntity?>(null) }
     var messageToEditBudgets by remember { mutableStateOf<OccurrenceMessageEntity?>(null) }
     var budgetIndexToEdit by remember { mutableStateOf<Int?>(null) }
-    var expanded by remember(occ.id, occ.status, occ.title, isCompact, initiallyExpanded) {
+    var expanded by remember(occ.id) {
         mutableStateOf(initiallyExpanded || (if (isCompact) false else (!isArchived && isDesarquivada)))
+    }
+
+    LaunchedEffect(initiallyExpanded) {
+        if (initiallyExpanded) {
+            expanded = true
+        }
     }
 
     LaunchedEffect(isCompact) {
@@ -1643,6 +1860,15 @@ fun OccurrenceCard(
     val lastMessage = messages.lastOrNull()?.message
     val lastMsgSender = lastMessage?.senderUsername ?: ""
     val lastMsgText = lastMessage?.text ?: ""
+    val lastMsgAtts = remember(occWithMsgs, lastMessage?.id) {
+        if (lastMessage != null) {
+            messages.lastOrNull { it.message.id == lastMessage.id }
+                ?.attachments?.map { it.attachment.fileName to it.attachment.filePath } ?: emptyList()
+        } else emptyList()
+    }
+    val formattedLastMsgText = remember(lastMsgText, lastMsgAtts) {
+        formatMessagePreview(lastMsgText, lastMsgAtts)
+    }
 
     val canSeeLastMsg = lastMessage?.let { msg ->
         when {
@@ -1689,7 +1915,7 @@ fun OccurrenceCard(
             "Votação encerrada"
         }
     } else {
-        lastMsgText
+        formattedLastMsgText
     }
 
     LaunchedEffect(expanded, messages.size, unreadCount) {
@@ -1725,21 +1951,28 @@ fun OccurrenceCard(
                 .padding(top = if (occ.isUrgent) 12.dp else 0.dp)
                 .combinedClickable(
                     onClick = { 
-                        expanded = !expanded 
-                        if (expanded) {
-                            scope.launch {
-                                kotlinx.coroutines.delay(100) // Aguarda a expansão
-                                try {
-                                    focusRequester.requestFocus()
-                                    kotlinx.coroutines.delay(50)
-                                    keyboardController?.hide()
-                                    bringIntoViewRequester.bringIntoView()
-                                } catch (e: Exception) {
-                                    e.printStackTrace()
-                                }
-                            }
+                        if (UserPreferences.isOccurrencePopupModeEnabled(context) && onOpenPopup != null) {
+                            onOpenPopup()
                         } else {
-                            keyboardController?.hide()
+                            expanded = !expanded 
+                            if (expanded) {
+                                userTappedField = false
+                                scope.launch {
+                                    kotlinx.coroutines.delay(100) // Aguarda a expansão
+                                    try {
+                                        focusRequester.requestFocus()
+                                        keyboardController?.hide()
+                                        kotlinx.coroutines.delay(50)
+                                        keyboardController?.hide()
+                                        bringIntoViewRequester.bringIntoView()
+                                    } catch (e: Exception) {
+                                        e.printStackTrace()
+                                    }
+                                }
+                            } else {
+                                userTappedField = false
+                                keyboardController?.hide()
+                            }
                         }
                     },
                     onLongClick = { onLongClickCard() }
@@ -1836,14 +2069,14 @@ fun OccurrenceCard(
                     if (!expanded && unreadCount > 0) {
                         Spacer(Modifier.width(8.dp))
                         Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
+                            color = if (isDarkTheme) Color(0xFFF59E0B) else MaterialTheme.colorScheme.errorContainer,
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
                                 "$unreadCount nova(s)",
                                 Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                color = if (isDarkTheme) Color(0xFF111827) else MaterialTheme.colorScheme.onErrorContainer,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -1894,7 +2127,7 @@ fun OccurrenceCard(
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(14.dp)
                                     )
-                                    Text(
+                                    ClickableUrlText(
                                         text = if (lastMessage != null && lastMessage.senderUsername.isNotBlank() && lastMessage.senderUsername != "SISTEMA") {
                                             "${lastMessage.senderUsername}: $displayLastMsg"
                                         } else {
@@ -2163,7 +2396,6 @@ fun OccurrenceCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp)
                             .bringIntoViewRequester(bringIntoViewRequester)
                             .imePadding()
                     ) {
@@ -2176,6 +2408,7 @@ fun OccurrenceCard(
                                 value = replyText,
                                 onValueChange = { replyText = it },
                                 placeholder = { Text("Digite sua mensagem...") },
+                                readOnly = !userTappedField,
                                 interactionSource = inputInteractionSource,
                                 modifier = Modifier
                                     .weight(1f)
@@ -2233,9 +2466,19 @@ fun OccurrenceCard(
                                             isUploading = true
                                         }
                                         val urisToSend = selectedUris.toList()
-                                        onReply(replyText, isCouncilOnly, isSindicoOnly, urisToSend, false, true)
+                                        onReply(replyText, isCouncilOnly, isSindicoOnly, urisToSend, false, false)
                                         replyText = ""
                                         selectedUris.clear()
+                                        userTappedField = true
+                                        scope.launch {
+                                            kotlinx.coroutines.delay(50)
+                                            try {
+                                                focusRequester.requestFocus()
+                                                keyboardController?.show()
+                                            } catch (e: Exception) {
+                                                e.printStackTrace()
+                                            }
+                                        }
                                         if (hasMedia) {
                                             scope.launch {
                                                 kotlinx.coroutines.delay(2500)
@@ -2276,31 +2519,11 @@ fun OccurrenceCard(
                             }
                         }
 
-                        if (selectedUris.isNotEmpty()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text("Anexos (${selectedUris.size}):", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            Column(modifier = Modifier.padding(start = 4.dp)) {
-                                selectedUris.forEach { uri ->
-                                    val fName = getFileName(context, uri)
-                                    val isVid = isVideoFile(fName, uri.toString())
-                                    val isImg = isImageFile(fName, uri.toString())
-                                    val isPdf = isPdfFile(fName, uri.toString())
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
-                                        Icon(
-                                            if (isImg) Icons.Default.Image else if (isVid) Icons.Default.Videocam else if (isPdf) Icons.Default.PictureAsPdf else Icons.AutoMirrored.Filled.InsertDriveFile,
-                                            null,
-                                            Modifier.size(16.dp),
-                                            tint = if (isImg || isPdf) MaterialTheme.colorScheme.primary else Color.Gray
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(fName, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                        IconButton(onClick = { selectedUris.removeIf { it == uri } }, modifier = Modifier.size(24.dp), enabled = !isUploading) {
-                                            Icon(Icons.Default.Close, null, Modifier.size(14.dp), tint = Color.Red)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        SelectedAttachmentsPreview(
+                            selectedUris = selectedUris,
+                            onRemoveUri = { uri -> selectedUris.remove(uri) },
+                            isUploading = isUploading
+                        )
 
                         if (isUploading) {
                             Spacer(Modifier.height(4.dp))
@@ -2556,7 +2779,7 @@ fun OccurrenceCard(
             title = { Text("Opções da Mensagem") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
+                    ClickableUrlText(
                         text = msg.text,
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 3,
@@ -2853,7 +3076,6 @@ fun RegisterOccurrenceDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .padding(vertical = 16.dp)
                 .imePadding()
         ) {
             Column(
@@ -3394,35 +3616,11 @@ fun RegisterOccurrenceDialog(
                         Text("Adicionar Documentos/Fotos")
                     }
                     
-                    if (selectedUris.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            selectedUris.forEach { uri ->
-                                val fName = getFileName(context, uri)
-                                val isVid = isVideoFile(fName, uri.toString())
-                                val isImg = isImageFile(fName, uri.toString())
-                                val isPdf = isPdfFile(fName, uri.toString())
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            if (isImg) Icons.Default.Image else if (isVid) Icons.Default.Videocam else if (isPdf) Icons.Default.PictureAsPdf else Icons.AutoMirrored.Filled.InsertDriveFile,
-                                            null,
-                                            Modifier.size(20.dp),
-                                            tint = if (isImg || isPdf) MaterialTheme.colorScheme.primary else Color.Gray
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(fName, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                        IconButton(onClick = { selectedUris.removeIf { it == uri } }, modifier = Modifier.size(32.dp), enabled = !isUploading) {
-                                            Icon(Icons.Default.Close, null, Modifier.size(18.dp), tint = Color.Red)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    SelectedAttachmentsPreview(
+                        selectedUris = selectedUris,
+                        onRemoveUri = { uri -> selectedUris.remove(uri) },
+                        isUploading = isUploading
+                    )
 
                     if (isUploading) {
                         Spacer(Modifier.height(8.dp))
@@ -3553,7 +3751,6 @@ fun EditOccurrenceDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .padding(vertical = 16.dp)
                 .imePadding()
         ) {
             Column(

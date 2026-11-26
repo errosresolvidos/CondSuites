@@ -21,9 +21,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.condsuites.data.dao.AppDao
 import com.example.condsuites.data.model.OccurrenceWithMessages
+import com.example.condsuites.data.model.OccurrenceWithMessagesSummary
 import com.example.condsuites.data.model.ServiceOrderWithInstallments
 import com.example.condsuites.ui.components.ElevatorMetricCard
 import com.example.condsuites.utils.formatCurrency
+import com.example.condsuites.utils.formatMessagePreview
 import com.example.condsuites.utils.printHtmlReport
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -49,13 +51,13 @@ fun shareServiceOrderReport(context: Context, item: ServiceOrderWithInstallments
     context.startActivity(Intent.createChooser(intent, "Compartilhar Relatório"))
 }
 
-fun isElevatorOccurrence(item: OccurrenceWithMessages): Boolean {
+fun isElevatorOccurrence(item: OccurrenceWithMessagesSummary): Boolean {
     val fullText = "${item.occurrence.title} ${item.occurrence.occurrenceType} ${item.occurrence.apartment}".lowercase()
     return fullText.contains("elevador") || fullText.contains("elevadores") ||
            fullText.contains("social") || fullText.contains("serviço") || fullText.contains("servico")
 }
 
-fun getElevatorTypeForOccurrence(item: OccurrenceWithMessages): String {
+fun getElevatorTypeForOccurrence(item: OccurrenceWithMessagesSummary): String {
     val fullText = "${item.occurrence.title} ${item.occurrence.occurrenceType} ${item.occurrence.apartment} ${item.messages.joinToString(" ") { it.message.text }}".lowercase()
     val isSocial = fullText.contains("social")
     val isService = fullText.contains("serviço") || fullText.contains("servico")
@@ -69,7 +71,7 @@ fun getElevatorTypeForOccurrence(item: OccurrenceWithMessages): String {
 }
 
 fun generateElevatorMaintenanceHtmlReport(
-    occurrences: List<OccurrenceWithMessages>,
+    occurrences: List<OccurrenceWithMessagesSummary>,
     filterElevatorText: String,
     periodText: String,
     statusText: String,
@@ -238,7 +240,7 @@ fun generateElevatorMaintenanceHtmlReport(
 }
 
 fun generateElevatorMaintenanceTextReport(
-    occurrences: List<OccurrenceWithMessages>,
+    occurrences: List<OccurrenceWithMessagesSummary>,
     filterElevatorText: String,
     periodText: String
 ): String {
@@ -279,7 +281,8 @@ fun generateElevatorMaintenanceTextReport(
             sb.append("    Solicitante: ${occ.createdByUsername} (Local: ${occ.apartment})\n")
             if (item.messages.isNotEmpty()) {
                 val lastMsg = item.messages.last().message
-                sb.append("    Última Interação: [${lastMsg.senderUsername}] ${lastMsg.text}\n")
+                val formattedMsg = formatMessagePreview(lastMsg.text)
+                sb.append("    Última Interação: [${lastMsg.senderUsername}] $formattedMsg\n")
             }
             sb.append("    ----------------------------------------------\n")
         }
@@ -296,7 +299,7 @@ fun generateElevatorMaintenanceTextReport(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReportsElevatorOccurrencesScreen(dao: AppDao, context: Context) {
-    val occurrences by dao.getAllOccurrences().collectAsState(initial = emptyList())
+    val occurrences by dao.getAllOccurrencesSummary().collectAsState(initial = emptyList())
 
     var searchText by remember { mutableStateOf("") }
     var selectedElevatorFilter by remember { mutableStateOf("Todos") }
@@ -620,7 +623,7 @@ fun ReportsElevatorOccurrencesScreen(dao: AppDao, context: Context) {
 
 @Composable
 fun ElevatorOccurrenceCard(
-    item: OccurrenceWithMessages,
+    item: OccurrenceWithMessagesSummary,
     elevatorType: String,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,

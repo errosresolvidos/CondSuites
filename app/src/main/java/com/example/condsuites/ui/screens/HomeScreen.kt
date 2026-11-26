@@ -1,14 +1,20 @@
 package com.example.condsuites.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,29 +27,44 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.example.condsuites.data.dao.AppDao
 import com.example.condsuites.data.model.OccurrenceAttachmentEntity
 import com.example.condsuites.data.model.OccurrenceEntity
 import com.example.condsuites.data.model.OccurrenceMessageEntity
 import com.example.condsuites.data.model.OccurrenceMessageReadEntity
 import com.example.condsuites.data.model.OccurrenceWithMessages
+import com.example.condsuites.data.model.OccurrenceWithMessagesSummary
 import com.example.condsuites.data.model.SyncStatus
 import com.example.condsuites.data.model.UserEntity
+import com.example.condsuites.data.model.canUserSeeMessage
 import com.example.condsuites.data.model.canUserSeeOccurrence
 import com.example.condsuites.data.model.generateReadEntityId
 import com.example.condsuites.data.model.getOccurrenceLastActivityMillis
+import com.example.condsuites.data.model.getOccurrenceLastActivityMillisFromReads
 import com.example.condsuites.service.FirestoreSyncManager
 import com.example.condsuites.service.NotificationUtils.sendFcmPushNotification
 import com.example.condsuites.service.sync.OccurrenceSyncScheduler
+import com.example.condsuites.ui.components.CameraPreviewCaptionDialog
+import com.example.condsuites.ui.components.ChatBubble
+import com.example.condsuites.ui.components.ClickableUrlText
+import com.example.condsuites.ui.components.OccurrencePopupDialog
 import com.example.condsuites.ui.components.SummaryCard
 import com.example.condsuites.ui.navigation.Screen
 import com.example.condsuites.utils.AppErrorHandler
+import com.example.condsuites.utils.fileUriToBase64
+import com.example.condsuites.utils.formatMessagePreview
 import com.example.condsuites.utils.getFileName
+import com.example.condsuites.utils.isImageFile
+import com.example.condsuites.utils.isPdfFile
+import com.example.condsuites.utils.isVideoFile
+import com.example.condsuites.utils.testCloudinaryConnection
 import com.example.condsuites.utils.uploadImageToCloudinary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,8 +79,11 @@ fun HomeScreen(
     onNavigate: (Screen) -> Unit,
     onNavigateToOccurrence: (Long) -> Unit = {}
 ) {
-    val occurrences by dao.getAllOccurrences().collectAsState(initial = emptyList())
+    val occurrences by dao.getAllOccurrencesSummary().collectAsState(initial = emptyList())
+    val users by dao.getAllUsersFlow().collectAsState(initial = emptyList())
     var showAddOccurrenceDialog by remember { mutableStateOf(false) }
+    var isTestingCloudinary by remember { mutableStateOf(false) }
+    var testResultDialog by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
@@ -68,7 +92,7 @@ fun HomeScreen(
     val filteredOccurrences = occurrences.filter { 
         canUserSeeOccurrence(it.occurrence, currentUser)
     }.sortedWith(
-        compareBy<OccurrenceWithMessages> { 
+        compareBy<OccurrenceWithMessagesSummary> { 
             when {
                 it.occurrence.isUrgent -> 0
                 it.occurrence.status == "ABERTA" -> 1
@@ -80,7 +104,7 @@ fun HomeScreen(
 
     val recentlyUpdatedOccurrences = remember(filteredOccurrences) {
         filteredOccurrences
-            .sortedByDescending { getOccurrenceLastActivityMillis(it.occurrence, it.messages) }
+            .sortedByDescending { getOccurrenceLastActivityMillisFromReads(it.occurrence, it.messages) }
             .take(3)
     }
     
@@ -139,7 +163,8 @@ fun HomeScreen(
             Modifier
                 .fillMaxSize()
                 .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .imePadding(),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Card(
@@ -172,13 +197,34 @@ fun HomeScreen(
                         )
                     }
 
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = CircleShape,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Dashboard, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                isTestingCloudinary = true
+                                testCloudinaryConnection(context) { _, msg ->
+                                    isTestingCloudinary = false
+                                    testResultDialog = msg
+                                }
+                            },
+                            enabled = !isTestingCloudinary
+                        ) {
+                            if (isTestingCloudinary) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Default.CloudUpload, contentDescription = "Testar Cloudinary", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+
+                        Spacer(Modifier.width(8.dp))
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = CircleShape,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Dashboard, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                            }
                         }
                     }
                 }
@@ -274,6 +320,10 @@ fun HomeScreen(
                         occNumber = occNumber,
                         currentUser = currentUser,
                         isDarkTheme = isDarkTheme,
+                        users = users,
+                        dao = dao,
+                        context = context,
+                        scope = scope,
                         onNavigate = onNavigate,
                         onNavigateToOccurrence = onNavigateToOccurrence,
                         onSendQuickReply = handleSendQuickReply
@@ -381,7 +431,7 @@ fun HomeScreen(
                             FirestoreSyncManager.syncAttachment(att)
                             OccurrenceSyncScheduler.scheduleSync(context)
                         } else {
-                            AppErrorHandler.showError("Falha no upload do anexo '$fileName' para o Firebase Storage.")
+                            AppErrorHandler.showError("Falha no upload do anexo '$fileName' para o Cloudinary.")
                         }
                     }
                 }
@@ -389,14 +439,43 @@ fun HomeScreen(
             }
         )
     }
+
+    if (testResultDialog != null) {
+        AlertDialog(
+            onDismissRequest = { testResultDialog = null },
+            title = { Text("Teste do Cloudinary") },
+            text = { Text(testResultDialog!!) },
+            confirmButton = {
+                TextButton(onClick = { testResultDialog = null }) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    try {
+                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        val clip = android.content.ClipData.newPlainText("Resultado Teste Cloudinary", testResultDialog!!)
+                        clipboard.setPrimaryClip(clip)
+                        android.widget.Toast.makeText(context, "Copiado para a área de transferência!", android.widget.Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {}
+                }) {
+                    Text("Copiar Resultado")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 fun RecentUpdatedOccurrenceCard(
-    occWithMsgs: OccurrenceWithMessages,
+    occWithMsgs: OccurrenceWithMessagesSummary,
     occNumber: Long,
     currentUser: UserEntity,
     isDarkTheme: Boolean,
+    users: List<UserEntity>,
+    dao: AppDao,
+    context: android.content.Context,
+    scope: CoroutineScope,
     onNavigate: (Screen) -> Unit,
     onNavigateToOccurrence: (Long) -> Unit = {},
     onSendQuickReply: (occurrenceId: Long, text: String) -> Unit
@@ -407,9 +486,16 @@ fun RecentUpdatedOccurrenceCard(
     val lastMessage = messages.lastOrNull()?.message
     val lastMsgDate = lastMessage?.date?.ifBlank { occ.date } ?: occ.date
 
+    var showPopup by remember { mutableStateOf(false) }
     var showQuickReply by remember { mutableStateOf(false) }
     var replyText by remember { mutableStateOf("") }
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+
+    LaunchedEffect(showQuickReply) {
+        if (showQuickReply) {
+            focusRequester.requestFocus()
+        }
+    }
 
     val canSeeLastMsg = lastMessage?.let { msg ->
         when {
@@ -425,10 +511,11 @@ fun RecentUpdatedOccurrenceCard(
     } else if (!canSeeLastMsg) {
         "Mensagem sigilosa"
     } else {
+        val formattedMsg = formatMessagePreview(lastMessage.text)
         if (lastMessage.senderUsername.isNotBlank() && lastMessage.senderUsername != "SISTEMA") {
-            "${lastMessage.senderUsername}: ${lastMessage.text}"
+            "${lastMessage.senderUsername}: $formattedMsg"
         } else {
-            lastMessage.text
+            formattedMsg
         }
     }
 
@@ -438,7 +525,7 @@ fun RecentUpdatedOccurrenceCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .clickable { onNavigateToOccurrence(occ.id) },
+            .clickable { showPopup = true },
         border = if (occ.isUrgent) {
             if (isDarkTheme) BorderStroke(1.5.dp, Color(0xFFF59E0B)) else BorderStroke(1.5.dp, Color.Red)
         } else {
@@ -536,7 +623,7 @@ fun RecentUpdatedOccurrenceCard(
                                 tint = if (isDarkTheme) Color(0xFF38BDF8) else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(14.dp).padding(top = 2.dp)
                             )
-                            Text(
+                            ClickableUrlText(
                                 text = displayLastMsgText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isDarkTheme) Color(0xFFF1F5F9) else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -623,6 +710,21 @@ fun RecentUpdatedOccurrenceCard(
                 }
             }
         }
+    }
+
+    if (showPopup) {
+        OccurrencePopupDialog(
+            occWithMsgsSummary = occWithMsgs,
+            occNumber = occNumber,
+            currentUser = currentUser,
+            dao = dao,
+            context = context,
+            scope = scope,
+            isDarkTheme = isDarkTheme,
+            users = users,
+            onDismiss = { showPopup = false },
+            onNavigateToOccurrence = onNavigateToOccurrence
+        )
     }
 }
 

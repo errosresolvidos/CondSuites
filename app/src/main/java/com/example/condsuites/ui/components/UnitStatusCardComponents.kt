@@ -26,23 +26,23 @@ fun ActiveDebtorBanner(
     agreement: AgreementWithInstallments?,
     lawsuit: LawsuitWithProgress?,
     onNavigate: (Screen) -> Unit,
-    onNavigateToAgreements: (apartment: String, tab: Int) -> Unit = { _, _ -> }
+    onNavigateToAgreements: (apartment: String, tab: Int) -> Unit = { _, _ -> },
 ) {
     Surface(
         color = Color(0xFFFFF0F0),
         shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, Color(0xFFFFCDD2)),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
                     modifier = Modifier.weight(1f, fill = false),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFD32F2F), modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -50,20 +50,20 @@ fun ActiveDebtorBanner(
                         "Histórico de Cobrança",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFD32F2F)
+                        color = Color(0xFFD32F2F),
                     )
                 }
                 Spacer(Modifier.width(8.dp))
                 Surface(
                     color = Color(0xFFD32F2F),
-                    shape = RoundedCornerShape(6.dp)
+                    shape = RoundedCornerShape(6.dp),
                 ) {
                     Text(
                         "UNIDADE DEVEDORA",
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
                     )
                 }
             }
@@ -78,14 +78,14 @@ fun ActiveDebtorBanner(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "• Notificação: $notifLevel (R$ ${formatCurrency(delinquent.delinquent.totalDebt)})",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFFB71C1C),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
                     )
                     TextButton(
                         onClick = {
@@ -93,7 +93,7 @@ fun ActiveDebtorBanner(
                             onNavigate(Screen.Agreements)
                         },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        modifier = Modifier.height(28.dp)
+                        modifier = Modifier.height(28.dp),
                     ) {
                         Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(12.dp))
                         Spacer(Modifier.width(4.dp))
@@ -293,7 +293,7 @@ fun ArchivedProcessBanner(
                 }
             }
 
-            if (delinquencyHistory.isNotEmpty() && !hasArchivedDelinquent && !hasArchivedAgreement && archivedLawsuit == null) {
+            if (delinquencyHistory.isNotEmpty() && (!hasArchivedDelinquent) && (!hasArchivedAgreement) && (archivedLawsuit == null)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

@@ -63,7 +63,7 @@ fun ConfirmDeleteOccurrenceDialog(
                         "⚠️ Atenção: Esta ocorrência possui orçamento(s) associado(s). A exclusão também removerá o(s) card(s) correspondente(s) em Contas.",
                         color = MaterialTheme.colorScheme.error,
                         fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodyMedium
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
@@ -94,7 +94,7 @@ fun ConfirmDeleteOccurrenceDialog(
                     }
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
             ) {
                 Text("Excluir")
             }

@@ -30,6 +30,7 @@ import com.example.condsuites.data.model.OccurrenceMessageEntity
 import com.example.condsuites.data.model.OccurrenceMessageReadEntity
 import com.example.condsuites.data.model.OccurrenceTypeEntity
 import com.example.condsuites.data.model.OccurrenceWithMessages
+import com.example.condsuites.data.model.OccurrenceWithMessagesSummary
 import com.example.condsuites.data.model.OvertimeEntity
 import com.example.condsuites.data.model.ProcessStatusEntity
 import com.example.condsuites.data.model.ServiceDescriptionEntity
@@ -121,6 +122,10 @@ interface AppDao {
 
     @Transaction
     @Query("SELECT * FROM occurrences ORDER BY id DESC")
+    fun getAllOccurrencesSummary(): Flow<List<OccurrenceWithMessagesSummary>>
+
+    @Transaction
+    @Query("SELECT * FROM occurrences ORDER BY id DESC")
     fun getAllOccurrences(): Flow<List<OccurrenceWithMessages>>
     
     @Transaction
@@ -171,10 +176,16 @@ interface AppDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertAttachmentIgnore(attachment: OccurrenceAttachmentEntity): Long
 
     suspend fun insertAttachmentReplace(attachment: OccurrenceAttachmentEntity): Long {
-        val rowId = insertAttachmentIgnore(attachment)
+        val safeFilePath = if (attachment.filePath.startsWith("data:") || (attachment.filePath.length > 2000 && !attachment.filePath.startsWith("http"))) {
+            "[BASE64_Omitted_Safety_Placeholder]"
+        } else {
+            attachment.filePath
+        }
+        val safeAttachment = if (safeFilePath != attachment.filePath) attachment.copy(filePath = safeFilePath) else attachment
+        val rowId = insertAttachmentIgnore(safeAttachment)
         if (rowId == -1L) {
-            updateOccurrenceAttachment(attachment)
-            return attachment.id
+            updateOccurrenceAttachment(safeAttachment)
+            return safeAttachment.id
         }
         return rowId
     }

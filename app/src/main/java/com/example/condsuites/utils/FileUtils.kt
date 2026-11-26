@@ -62,24 +62,47 @@ fun isPdfFile(fileName: String, filePath: String = ""): Boolean {
            cleanPath.contains("application/pdf")
 }
 
-fun isImageFile(fileName: String, filePath: String = ""): Boolean {
-    if (isPdfFile(fileName, filePath)) return false
-    val nameExt = fileName.substringAfterLast('.', "").lowercase()
-    val pathExt = filePath.substringBefore('?').substringAfterLast('.', "").lowercase()
-    val imgExts = listOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
-    return nameExt in imgExts || pathExt in imgExts || filePath.startsWith("data:image/") || (filePath.contains("/image/", ignoreCase = true) && !filePath.contains(".pdf", ignoreCase = true))
-}
-
 fun isVideoFile(fileName: String, filePath: String = ""): Boolean {
-    val nameExt = fileName.substringAfterLast('.', "").lowercase()
-    val pathExt = filePath.substringBefore('?').substringAfterLast('.', "").lowercase()
+    val cleanName = fileName.lowercase()
+    val cleanPath = filePath.substringBefore('?').lowercase()
+    val nameExt = cleanName.substringAfterLast('.', "")
+    val pathExt = cleanPath.substringAfterLast('.', "")
     val videoExts = listOf("mp4", "mkv", "webm", "avi", "3gp", "mov", "flv", "wmv", "m4v")
+    
     return nameExt in videoExts || 
            pathExt in videoExts || 
-           filePath.startsWith("data:video/") || 
-           filePath.contains("data:video/", ignoreCase = true) || 
-           filePath.contains("/video/", ignoreCase = true) || 
-           (filePath.contains("video", ignoreCase = true) && filePath.contains("cloudinary.com", ignoreCase = true))
+           cleanPath.startsWith("data:video/") || 
+           cleanPath.contains("/video/") || 
+           cleanPath.contains("/videos/") || 
+           cleanPath.contains("video%3a") || 
+           cleanPath.contains("video:") || 
+           cleanPath.contains("content://media/external/video") || 
+           (cleanPath.contains("cloudinary.com") && cleanPath.contains("/video/"))
+}
+
+fun isImageFile(fileName: String, filePath: String = ""): Boolean {
+    if (isPdfFile(fileName, filePath)) return false
+    if (isVideoFile(fileName, filePath)) return false
+    val cleanName = fileName.lowercase()
+    val cleanPath = filePath.substringBefore('?').lowercase()
+    val nameExt = cleanName.substringAfterLast('.', "")
+    val pathExt = cleanPath.substringAfterLast('.', "")
+    val imgExts = listOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "svg")
+    
+    return nameExt in imgExts || 
+           pathExt in imgExts || 
+           cleanName.contains("image") || 
+           cleanName.contains("photo") || 
+           cleanName.contains("foto") || 
+           cleanPath.startsWith("data:image/") || 
+           cleanPath.contains("/image/") || 
+           cleanPath.contains("/images/") || 
+           cleanPath.contains("image%3a") || 
+           cleanPath.contains("image:") || 
+           cleanPath.contains("content://media/external/images") || 
+           (cleanPath.startsWith("content://") && (cleanPath.contains("image") || cleanPath.contains("photo") || cleanPath.contains("foto"))) || 
+           (cleanPath.contains("firebasestorage") && (cleanPath.contains("image") || cleanPath.contains("photo"))) || 
+           (cleanPath.contains("cloudinary.com") && !cleanPath.contains("/video/") && !cleanPath.contains("/raw/") && !cleanPath.contains(".pdf"))
 }
 
 fun isExcelFile(fileName: String): Boolean {
@@ -94,6 +117,46 @@ fun isWordFile(fileName: String): Boolean {
 
 fun isDocumentFile(fileName: String, filePath: String = ""): Boolean {
     return !isImageFile(fileName) && !isVideoFile(fileName, filePath)
+}
+
+fun formatMessagePreview(
+    text: String,
+    attachmentFileNamesAndPaths: List<Pair<String, String>> = emptyList()
+): String {
+    val cleanText = text.trim()
+    if (cleanText.isBlank() && attachmentFileNamesAndPaths.isEmpty()) return ""
+
+    if (cleanText.isBlank() && attachmentFileNamesAndPaths.isNotEmpty()) {
+        val (fName, fPath) = attachmentFileNamesAndPaths.first()
+        return when {
+            isVideoFile(fName, fPath) -> "Vídeo enviado"
+            isImageFile(fName, fPath) -> "Imagem enviada"
+            else -> "Arquivo enviado"
+        }
+    }
+
+    val urlRegex = Regex("""(?i)(https?://[^\s<>"'()]+|www\.[^\s<>"'()]+|(?:content|file)://[^\s<>"'()]+|data:(?:image|video|application)/[^\s<>"'()]+)""")
+    val matches = urlRegex.findAll(cleanText).toList()
+    if (matches.isEmpty()) return cleanText
+
+    val replaced = urlRegex.replace(cleanText) { match ->
+        var url = match.value
+        val punctuationSet = setOf('.', ',', ';', '!', '?', ')', ']', '}')
+        var trailingPunct = ""
+        while (url.isNotEmpty() && url.last() in punctuationSet) {
+            trailingPunct = url.last() + trailingPunct
+            url = url.dropLast(1)
+        }
+
+        val label = when {
+            isVideoFile("", url) -> "Vídeo enviado"
+            isImageFile("", url) -> "Imagem enviada"
+            else -> "Arquivo enviado"
+        }
+        label + trailingPunct
+    }
+
+    return replaced.trim()
 }
 
 fun executeCloudinaryDownloadToBytes(okHttpClient: OkHttpClient, originalUrl: String): ByteArray? {
@@ -563,31 +626,205 @@ suspend fun sanitizeDbAttachments(context: Context, dao: com.example.condsuites.
 }
 
 fun uploadFileToFirebaseStorage(context: Context, uri: Uri, onComplete: (String?) -> Unit) {
+    android.util.Log.d("FIREBASE_STORAGE", "Redirecionando upload do Firebase Storage para o Cloudinary: $uri")
+    uploadFileToCloudinary(context, uri, onComplete)
+}
+
+fun uploadFileToCloudinary(context: Context, uri: Uri, onComplete: (String?) -> Unit) {
+    val cloudName = "ngpjqgbv"
+    val uploadPreset = "ml_default"
+
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val base64Data = fileUriToBase64(context, uri)
+            val fileName = getFileName(context, uri)
+            val inputStream = try {
+                context.contentResolver.openInputStream(uri)
+            } catch (_: Exception) { null } ?: try {
+                val path = uri.path
+                if (path != null) java.io.File(path).takeIf { it.exists() }?.inputStream() else null
+            } catch (_: Exception) { null }
+
+            if (inputStream == null) {
+                withContext(Dispatchers.Main) {
+                    showTechnicalLogDialog(
+                        context,
+                        "Erro de Leitura de Arquivo",
+                        "Não foi possível abrir o arquivo selecionado para leitura.\nURI: $uri"
+                    )
+                    onComplete(null)
+                }
+                return@launch
+            }
+            val bytes = inputStream.readBytes()
+            inputStream.close()
+
+            val isImg = isImageFile(fileName, uri.toString())
+            val isVid = isVideoFile(fileName, uri.toString())
+            val isPdf = isPdfFile(fileName, uri.toString())
+
+            val endpointsToTry = when {
+                isImg -> listOf("image", "auto", "raw")
+                isVid -> listOf("video", "auto", "raw")
+                isPdf -> listOf("raw", "auto", "image")
+                else -> listOf("raw", "auto", "image")
+            }
+
+            var finalUrl: String? = null
+            var lastResponseBody = ""
+            var lastCode = 0
+
+            val client = OkHttpClient.Builder()
+                .connectTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
+                .writeTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+
+            for (resType in endpointsToTry) {
+                val mimeType = context.contentResolver.getType(uri) ?: when {
+                    isImg -> "image/*"
+                    isVid -> "video/*"
+                    isPdf -> "application/pdf"
+                    else -> "application/octet-stream"
+                }
+                val requestBody = okhttp3.MultipartBody.Builder()
+                    .setType(okhttp3.MultipartBody.FORM)
+                    .addFormDataPart("upload_preset", uploadPreset)
+                    .addFormDataPart("folder", "condsuites_ocorrencias")
+                    .addFormDataPart(
+                        "file",
+                        fileName,
+                        okhttp3.RequestBody.create(mimeType.toMediaTypeOrNull(), bytes)
+                    )
+                    .build()
+
+                val request = Request.Builder()
+                    .url("https://api.cloudinary.com/v1_1/$cloudName/$resType/upload")
+                    .post(requestBody)
+                    .build()
+
+                val response = client.newCall(request).execute()
+                lastCode = response.code
+                lastResponseBody = response.body?.string() ?: ""
+                response.close()
+
+                val parsedUrl = try {
+                    val jsonObj = org.json.JSONObject(lastResponseBody)
+                    val sUrl = jsonObj.optString("secure_url")
+                    if (sUrl.isNotBlank()) sUrl else jsonObj.optString("url")
+                } catch (_: Exception) {
+                    null
+                }
+
+                val candidate = if (!parsedUrl.isNullOrBlank()) parsedUrl else (extractJsonValue(lastResponseBody, "secure_url") ?: extractJsonValue(lastResponseBody, "url"))
+
+                if (response.isSuccessful && !candidate.isNullOrBlank()) {
+                    finalUrl = candidate
+                    break
+                }
+            }
+
             withContext(Dispatchers.Main) {
-                onComplete(base64Data)
+                if (!finalUrl.isNullOrEmpty()) {
+                    android.util.Log.d("CLOUDINARY_UPLOAD", "Upload concluído no Cloudinary: $finalUrl")
+                    onComplete(finalUrl)
+                } else {
+                    android.util.Log.e("CLOUDINARY_UPLOAD", "Resposta do Cloudinary sem URL válida (HTTP $lastCode): $lastResponseBody")
+                    val errorLog = "Falha ao enviar arquivo para o Cloudinary:\n\n" +
+                            "Cloud Name: $cloudName\n" +
+                            "Upload Preset: $uploadPreset\n" +
+                            "Arquivo: $fileName\n" +
+                            "HTTP Code: $lastCode\n\n" +
+                            "Resposta do Servidor:\n$lastResponseBody"
+                    showTechnicalLogDialog(context, "Erro de Upload no Cloudinary", errorLog)
+                    val localPath = copyFileToInternalStorage(context, uri)
+                    onComplete(localPath)
+                }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.e("CLOUDINARY_UPLOAD", "Erro de rede ao fazer upload no Cloudinary: ${e.message}", e)
             withContext(Dispatchers.Main) {
-                onComplete(null)
+                val errorLog = "Erro de exceção ao conectar com o Cloudinary:\n\n" +
+                        "Cloud Name: $cloudName\n" +
+                        "Upload Preset: $uploadPreset\n" +
+                        "Mensagem: ${e.message}\n\n" +
+                        "Stacktrace:\n${android.util.Log.getStackTraceString(e)}"
+                showTechnicalLogDialog(context, "Erro de Conexão no Cloudinary", errorLog)
+                val localPath = copyFileToInternalStorage(context, uri)
+                onComplete(localPath)
             }
         }
     }
 }
 
-fun uploadFileToCloudinary(context: Context, uri: Uri, onComplete: (String?) -> Unit) {
-    uploadFileToFirebaseStorage(context, uri, onComplete)
+fun testCloudinaryConnection(context: Context, onResult: (Boolean, String) -> Unit) {
+    val cloudName = "ngpjqgbv"
+    val uploadPreset = "ml_default"
+
+    CoroutineScope(Dispatchers.IO).launch {
+        try {
+            val dummyBytes = byteArrayOf(
+                0x89.toByte(), 0x50.toByte(), 0x4E.toByte(), 0x47.toByte(), 0x0D.toByte(), 0x0A.toByte(), 0x1A.toByte(), 0x0A.toByte(),
+                0x00.toByte(), 0x00.toByte(), 0x00.toByte(), 0x0D.toByte(), 0x49.toByte(), 0x48.toByte(), 0x44.toByte(), 0x52.toByte(),
+                0x00.toByte(), 0x00.toByte(), 0x00.toByte(), 0x01.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(), 0x01.toByte(),
+                0x08.toByte(), 0x06.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(), 0x1F.toByte(), 0x15.toByte(), 0xC4.toByte(),
+                0x89.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(), 0x0A.toByte(), 0x49.toByte(), 0x44.toByte(), 0x41.toByte(),
+                0x54.toByte(), 0x78.toByte(), 0x9C.toByte(), 0x63.toByte(), 0x00.toByte(), 0x01.toByte(), 0x00.toByte(), 0x00.toByte(),
+                0x05.toByte(), 0x00.toByte(), 0x01.toByte(), 0x0D.toByte(), 0x0A.toByte(), 0x2D.toByte(), 0xB4.toByte(), 0x00.toByte(),
+                0x00.toByte(), 0x00.toByte(), 0x00.toByte(), 0x49.toByte(), 0x45.toByte(), 0x4E.toByte(), 0x44.toByte(), 0xAE.toByte(),
+                0x42.toByte(), 0x60.toByte(), 0x82.toByte()
+            )
+
+            val requestBody = okhttp3.MultipartBody.Builder()
+                .setType(okhttp3.MultipartBody.FORM)
+                .addFormDataPart("upload_preset", uploadPreset)
+                .addFormDataPart("folder", "condsuites_ocorrencias")
+                .addFormDataPart(
+                    "file",
+                    "test_connection.png",
+                    okhttp3.RequestBody.create("image/png".toMediaTypeOrNull(), dummyBytes)
+                )
+                .build()
+
+            val request = Request.Builder()
+                .url("https://api.cloudinary.com/v1_1/$cloudName/image/upload")
+                .post(requestBody)
+                .build()
+
+            val client = OkHttpClient()
+            val response = client.newCall(request).execute()
+            val responseBody = response.body?.string() ?: ""
+            val code = response.code
+            response.close()
+
+            val parsedUrl = try {
+                val jsonObj = org.json.JSONObject(responseBody)
+                val sUrl = jsonObj.optString("secure_url")
+                if (sUrl.isNotBlank()) sUrl else jsonObj.optString("url")
+            } catch (_: Exception) {
+                null
+            }
+
+            withContext(Dispatchers.Main) {
+                if (response.isSuccessful && !parsedUrl.isNullOrBlank()) {
+                    onResult(true, "Conexão com Cloudinary OK!\n\nURL gerada com sucesso:\n$parsedUrl")
+                } else {
+                    onResult(false, "Falha no teste com Cloudinary (HTTP $code):\n\n$responseBody")
+                }
+            }
+        } catch (e: Exception) {
+            withContext(Dispatchers.Main) {
+                onResult(false, "Erro de exceção na conexão com Cloudinary:\n\n${e.message}")
+            }
+        }
+    }
 }
 
 fun uploadPdfAsImageToCloudinary(context: Context, uri: Uri, onComplete: (String?) -> Unit) {
-    uploadFileToFirebaseStorage(context, uri, onComplete)
+    uploadFileToCloudinary(context, uri, onComplete)
 }
 
 fun uploadImageToCloudinary(context: Context, uri: Uri, onComplete: (String?) -> Unit) {
-    uploadFileToFirebaseStorage(context, uri, onComplete)
+    uploadFileToCloudinary(context, uri, onComplete)
 }
 
 fun convertPdfToAllBitmaps(context: Context, uri: Uri): List<android.graphics.Bitmap> {
@@ -933,12 +1170,12 @@ fun deleteCloudinaryFile(filePath: String) {
             val regex = Regex("""cloudinary\.com/([^/]+)/(image|video|raw)/upload/(?:v\d+/)?(.+)""", RegexOption.IGNORE_CASE)
             val match = regex.find(filePath) ?: return@launch
 
-            val cloudName = match.groupValues[1]
+            val cloudName = match.groupValues[1].ifEmpty { "ngpjqgbv" }
             val originalResourceType = match.groupValues[2].lowercase()
             val rawPublicId = match.groupValues[3]
 
-            val apiKey = "267343724521561"
-            val apiSecret = "hmCqGC81V8VncRrM1l0gabMN62M"
+            val apiKey = "247864176152315"
+            val apiSecret = "6Zkw3-zdJjWZmqefwTGWhJv3YgI"
             val timestamp = (System.currentTimeMillis() / 1000).toString()
 
             val typesToTry = listOf(originalResourceType, "image", "raw", "video").distinct()

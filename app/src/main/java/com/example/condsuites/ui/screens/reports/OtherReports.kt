@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.example.condsuites.data.dao.AppDao
 import com.example.condsuites.data.model.DelinquencyHistoryEntity
 import com.example.condsuites.data.model.OccurrenceWithMessages
+import com.example.condsuites.data.model.OccurrenceWithMessagesSummary
 import com.example.condsuites.data.model.UnitEntity
 import com.example.condsuites.data.model.UnitStatus
 import com.example.condsuites.data.model.status
@@ -206,7 +207,7 @@ fun generateUnitsTextReport(units: List<UnitEntity>): String {
     return sb.toString()
 }
 
-fun generateElegantOccurrenceReportText(item: OccurrenceWithMessages): String {
+fun generateElegantOccurrenceReportText(item: OccurrenceWithMessagesSummary): String {
     val occ = item.occurrence
     val report = StringBuilder()
     report.append("════════════════════════════════════════\n")
@@ -236,7 +237,7 @@ fun generateElegantOccurrenceReportText(item: OccurrenceWithMessages): String {
     return report.toString()
 }
 
-fun generateElegantGeneralOccurrencesReportText(title: String, occurrences: List<OccurrenceWithMessages>): String {
+fun generateElegantGeneralOccurrencesReportText(title: String, occurrences: List<OccurrenceWithMessagesSummary>): String {
     val report = StringBuilder()
     report.append("════════════════════════════════════════\n")
     report.append("         🏢 CONDSUITES - GESTÃO CONDOMINIAL\n")
@@ -282,7 +283,7 @@ fun shareDelinquencyHistoryReport(context: Context, historyList: List<Delinquenc
     context.startActivity(Intent.createChooser(intent, "Compartilhar Histórico"))
 }
 
-fun shareOccurrencesListReport(context: Context, title: String, items: List<OccurrenceWithMessages>) {
+fun shareOccurrencesListReport(context: Context, title: String, items: List<OccurrenceWithMessagesSummary>) {
     val report = StringBuilder()
     report.append("📄 $title - CONDSUITES\n==========================================\n\n")
     if (items.isEmpty()) {
@@ -305,7 +306,7 @@ fun shareOccurrencesListReport(context: Context, title: String, items: List<Occu
     context.startActivity(Intent.createChooser(intent, "Compartilhar Relatório"))
 }
 
-fun shareOccurrenceReport(context: Context, item: OccurrenceWithMessages) {
+fun shareOccurrenceReport(context: Context, item: OccurrenceWithMessagesSummary) {
     val report = StringBuilder()
     report.append("📄 RELATÓRIO DE OCORRÊNCIA - CONDSUITES\n==========================================\n\n")
     report.append("🆔 OCORRÊNCIA: #${item.occurrence.id}\n")
@@ -336,7 +337,7 @@ fun shareOccurrenceReport(context: Context, item: OccurrenceWithMessages) {
 
 @Composable
 fun ReportsOccurrencesScreen(dao: AppDao, context: Context) {
-    val occurrences by dao.getAllOccurrences().collectAsState(initial = emptyList())
+    val occurrences by dao.getAllOccurrencesSummary().collectAsState(initial = emptyList())
     var selectedTab by remember { mutableIntStateOf(0) }
     var showProfessionalDialog by remember { mutableStateOf(false) }
     var previewText by remember { mutableStateOf<String?>(null) }

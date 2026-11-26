@@ -173,6 +173,9 @@ fun SettingsScreen(
                         ThemeSettingsSection(isDarkTheme = isDarkTheme, onThemeChanged = onThemeChanged)
                     }
                     item {
+                        OccurrenceCardBehaviorSettingsSection()
+                    }
+                    item {
                         ChangePasswordSection(dao = dao, currentUser = currentUser, scope = scope, onUserUpdated = onUserUpdated)
                     }
                     item {
@@ -191,6 +194,9 @@ fun SettingsScreen(
                         ) {
                             item {
                                 ThemeSettingsSection(isDarkTheme = isDarkTheme, onThemeChanged = onThemeChanged)
+                            }
+                            item {
+                                OccurrenceCardBehaviorSettingsSection()
                             }
                             item {
                                 ChangePasswordSection(dao = dao, currentUser = currentUser, scope = scope, onUserUpdated = onUserUpdated)
@@ -2141,6 +2147,87 @@ fun ThemeSettingsSection(
                     checked = isDarkTheme,
                     onCheckedChange = { newValue ->
                         onThemeChanged(newValue)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun OccurrenceCardBehaviorSettingsSection() {
+    val context = LocalContext.current
+    var isPopupMode by remember {
+        mutableStateOf(UserPreferences.isOccurrencePopupModeEnabled(context))
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.OpenInNew,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        "Abertura de Cards de Ocorrências",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "Escolha se os cards de ocorrências na tela Ocorrências abrem em popup ou expandem na lista.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Abrir como Popup",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = if (isPopupMode) "As ocorrências abrem em janela popup ao clicar." else "As ocorrências expandem no próprio card da lista (padrão).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray
+                    )
+                }
+                Switch(
+                    checked = isPopupMode,
+                    onCheckedChange = { newValue ->
+                        isPopupMode = newValue
+                        UserPreferences.setOccurrencePopupModeEnabled(context, newValue)
+                        Toast.makeText(
+                            context,
+                            if (newValue) "Ocorrências passarão a abrir como popup." else "Ocorrências passarão a expandir no card.",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 )
             }
