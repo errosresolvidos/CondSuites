@@ -114,7 +114,7 @@ struct LoginView: View {
 
                 Spacer()
 
-                Text("v2.5.2 • iOS CondSuites Edition")
+                Text("v2.7.1 • iOS CondSuites Edition")
                     .font(.footnote)
                     .foregroundColor(.white.opacity(0.7))
                     .padding(.bottom, 10)
