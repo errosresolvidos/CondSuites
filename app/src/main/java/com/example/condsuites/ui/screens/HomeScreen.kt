@@ -40,6 +40,7 @@ import com.example.condsuites.data.model.UserEntity
 import com.example.condsuites.data.model.canUserSeeMessage
 import com.example.condsuites.data.model.canUserSeeOccurrence
 import com.example.condsuites.data.model.generateReadEntityId
+import com.example.condsuites.data.model.isMessageUnreadForUser
 import com.example.condsuites.data.model.getOccurrenceLastActivityMillis
 import com.example.condsuites.data.model.getOccurrenceLastActivityMillisFromReads
 import com.example.condsuites.service.FirestoreSyncManager
@@ -92,13 +93,20 @@ fun HomeScreen(
     val filteredOccurrences = occurrences.filter { 
         canUserSeeOccurrence(it.occurrence, currentUser)
     }.sortedWith(
-        compareBy<OccurrenceWithMessagesSummary> { 
-            when {
-                it.occurrence.isUrgent -> 0
-                it.occurrence.status == "ABERTA" -> 1
-                it.occurrence.status == "FINALIZADA" -> 2
-                else -> 3
+        compareBy<OccurrenceWithMessagesSummary> { item ->
+            val hasUnread = item.messages.any { msg ->
+                isMessageUnreadForUser(msg.message, item.occurrence, currentUser, msg.reads)
             }
+            when {
+                item.occurrence.isUrgent && hasUnread -> 0
+                item.occurrence.isUrgent -> 1
+                hasUnread -> 2
+                item.occurrence.status == "ABERTA" -> 3
+                item.occurrence.status == "FINALIZADA" -> 4
+                else -> 5
+            }
+        }.thenByDescending { 
+            getOccurrenceLastActivityMillisFromReads(it.occurrence, it.messages)
         }.thenByDescending { it.occurrence.id }
     )
 

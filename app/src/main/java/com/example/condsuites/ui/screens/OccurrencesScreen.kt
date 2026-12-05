@@ -182,13 +182,20 @@ fun OccurrencesScreen(
 
         matchesTab && canAccess && matchesStatusFilter && (searchQuery.isEmpty() || matchesSearch)
     }.sortedWith(
-        compareBy<OccurrenceWithMessagesSummary> { 
-            when {
-                it.occurrence.isUrgent -> 0
-                it.occurrence.status == "ABERTA" -> 1
-                it.occurrence.status == "FINALIZADA" -> 2
-                else -> 3
+        compareBy<OccurrenceWithMessagesSummary> { item ->
+            val hasUnread = item.messages.any { msg ->
+                isMessageUnreadForUser(msg.message, item.occurrence, currentUser, msg.reads)
             }
+            when {
+                item.occurrence.isUrgent && hasUnread -> 0
+                item.occurrence.isUrgent -> 1
+                hasUnread -> 2
+                item.occurrence.status == "ABERTA" -> 3
+                item.occurrence.status == "FINALIZADA" -> 4
+                else -> 5
+            }
+        }.thenByDescending { 
+            getOccurrenceLastActivityMillisFromReads(it.occurrence, it.messages)
         }.thenByDescending { 
             val occIndex = sortedOccList.indexOfFirst { sorted -> sorted.occurrence.id == it.occurrence.id }
             if (occIndex >= 0) (occIndex + 1).toLong() else it.occurrence.id
